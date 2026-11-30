@@ -13,7 +13,7 @@
 #                                   FUSION_MODEL_NODES and FUSION_KEEP_SERVERS=1), if each is idle
 #
 # Export FUSION_MINIAPP_DIR (this checkout, absolute), FUSION_ENV (the campaign's venv), FUSION_SCRATCH (your GPFS
-# scratch directory) and RASCAL_REPO (the AUTONMI checkout, whose jobs/local.env sources
+# scratch directory) and AUTONMI_REPO (the AUTONMI checkout, whose jobs/local.env sources
 # launch/stellar_ai_model.env); with FUSION_MODEL_NODES also FUSION_MODEL_TIME, the model jobs' --time (this job's
 # plus a margin, at most 24:00:00). FUSION_RUN_NAME names the run folder in place of the job name: needed when the
 # script runs more than once in one job. Export SBATCH_ACCOUNT and SBATCH_PARTITION, or give -A and -p. Then:
@@ -370,10 +370,10 @@ main() {
 		say "FUSION_KEEP_SERVERS=1 needs FUSION_MODEL_NODES: model.sh on this node ends with this job" >&2
 		return 2
 	fi
-	if [[ $dry == 1 ]]; then RASCAL_REPO=${RASCAL_REPO:-'$RASCAL_REPO'}; fi   # printed as given, or as its name
+	if [[ $dry == 1 ]]; then AUTONMI_REPO=${AUTONMI_REPO:-'$AUTONMI_REPO'}; fi   # printed as given, or as its name
 	if [[ -z $reuse && $dry != 1 ]]; then
-		: "${RASCAL_REPO:?set RASCAL_REPO to the AUTONMI checkout}"
-		[[ -f $RASCAL_REPO/jobs/local.env ]] || { say "no $RASCAL_REPO/jobs/local.env: copy local.env.example and source launch/stellar_ai_model.env from it" >&2; return 2; }
+		: "${AUTONMI_REPO:?set AUTONMI_REPO to the AUTONMI checkout}"
+		[[ -f $AUTONMI_REPO/jobs/local.env ]] || { say "no $AUTONMI_REPO/jobs/local.env: copy local.env.example and source launch/stellar_ai_model.env from it" >&2; return 2; }
 	fi
 	if (( nodes > 0 )); then : "${FUSION_MODEL_TIME:?set FUSION_MODEL_TIME to the --time of the model jobs}"; fi
 	if [[ -n $reuse ]]; then
@@ -418,7 +418,7 @@ main() {
 			say "$fleet is not a fleet folder of this script (endpoints, api-key, setup-files)" >&2; return 2; }
 		for k in "$fleet"/model-*/; do [[ -d $k ]] && jobs_n=$(( jobs_n + 1 )); done   # its model jobs, for the refresh
 	else
-		export RASCAL_REPO
+		export AUTONMI_REPO
 		jobs_n=$(( nodes == 0 ? 1 : nodes ))
 		x mkdir -p "$fleet"
 		new_key "$fleet/api-key"
@@ -429,14 +429,14 @@ main() {
 		started=1
 		if (( nodes == 0 )); then
 			if [[ $dry == 1 ]]; then
-				x bash "$RASCAL_REPO/jobs/model.sh" "$fleet/model-0"
+				x bash "$AUTONMI_REPO/jobs/model.sh" "$fleet/model-0"
 			else
-				bash "$RASCAL_REPO/jobs/model.sh" "$fleet/model-0" > "$fleet/model-0/model-$job.out" 2>&1 &
+				bash "$AUTONMI_REPO/jobs/model.sh" "$fleet/model-0" > "$fleet/model-0/model-$job.out" 2>&1 &
 				model_pid=$!
 			fi
 		else
 			for (( k = 0; k < jobs_n; k++ )); do
-				id=$(x "$RASCAL_REPO/jobs/submit" model "$fleet/model-$k" --parsable --cpus-per-task=96 --mem=950000M \
+				id=$(x "$AUTONMI_REPO/jobs/submit" model "$fleet/model-$k" --parsable --cpus-per-task=96 --mem=950000M \
 					--exclusive --time="$FUSION_MODEL_TIME" -J fusion-model)
 				[[ $dry == 1 ]] && echo "$id" || say "model job ${id%%;*} for $fleet/model-$k"
 				model_jobs+=" ${id%%;*}"

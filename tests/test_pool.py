@@ -264,6 +264,28 @@ def test_evaluate_placed_places_its_worker_before_it_evaluates(tmp_path, monkeyp
     assert pool.PLACED == (4, "1") and counter.read_text() == "5"
 
 
+def test_a_placed_worker_sees_its_gpu_again_in_each_task(tmp_path, monkeypatch):
+    """AUTONMI (since 0.1.0) empties the GPU variables in the worker before each task of a population that has no
+    gpus of AUTONMI's and runs its simulations in processes of their own. A worker this package placed (here the
+    second, of a FIXTURE list of 3 GPUs) sets CUDA_VISIBLE_DEVICES to its GPU again before evaluate, in every task:
+    locally (pool.evaluate_on_gpu, after on_gpu) and under Dragon (sim.evaluate_placed, after its first task). A
+    worker not placed is left as it is. evaluate is a stand-in here: no inner loop runs."""
+    from fusion_miniapp import pool, sim
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1,2")   # put back after the test
+    monkeypatch.setattr(sim, "evaluate", lambda **kw: {**kw, "seen": os.environ["CUDA_VISIBLE_DEVICES"]})
+    monkeypatch.setattr(pool, "PLACED", None)
+    assert pool.evaluate_on_gpu(seed=0) == {"seed": 0, "seen": "0,1,2"}   # not placed: as it is
+    counter = tmp_path / "inner_loop_gpus.count"
+    counter.write_text("1")
+    for task in range(2):
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""   # as AUTONMI leaves it before each task
+        assert sim.evaluate_placed(gpu_counter=str(counter), gpus=["0", "1", "2"], seed=task)["seen"] == "1"
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        assert pool.evaluate_on_gpu(seed=task) == {"seed": task, "seen": "1"}
+    assert pool.PLACED == (1, "1") and counter.read_text() == "2"   # placed once
+
+
 def test_no_worker_is_placed_at_default_knobs_or_without_a_gpu(monkeypatch):
     """workers.gpu_per_worker off (the default), or on where the device probe saw no GPU (this laptop, the fixture):
     no GPU list, so sim_pool's workers get run.py's initializer alone and set no device. On, with GPUs:

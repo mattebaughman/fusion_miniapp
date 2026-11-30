@@ -129,7 +129,7 @@ def test_the_stellarai_knob_file_loads_with_its_settings():
     assert (k["outer"]["population"], k["outer"]["generations"]) == (16, 2)
     plain = knobs.load(preset="hundredk")
     assert (plain["llm"]["mode"], plain["campaign"]["mode"], plain["llm"]["outage_s"]) == ("stub", "generations", 1800)
-    served = re.search(r"^RASCAL_MODEL_NAME=(\S+)$", MODEL_ENV.read_text(), re.M).group(1)
+    served = re.search(r"^AUTONMI_MODEL_NAME=(\S+)$", MODEL_ENV.read_text(), re.M).group(1)
     assert served == k["llm"]["model"]
 
 
@@ -143,8 +143,8 @@ def test_the_model_jobs_env_file_sets_the_serving_flags_and_no_secret(tmp_path):
         secret = re.compile(r"(^|[_.-])(API_?KEYS?|KEYS?|TOKEN|SECRETS?|PASSWORDS?|PASSWD|CREDENTIALS?)($|[_.-])", re.I)
     else:
         from fusion_miniapp.layer_autonmi import SECRET_NAME as secret
-    script = ('set -u; source "$1"; set -- $RASCAL_VLLM_ARGS; printf "%s\\n" "$@"; echo "--"; '
-              'echo "$RASCAL_VLLM_RESTARTS|$RASCAL_MODEL|$RASCAL_VENV|${PATH%%:*}|$HF_HUB_OFFLINE|$TMPDIR"')
+    script = ('set -u; source "$1"; set -- $AUTONMI_VLLM_ARGS; printf "%s\\n" "$@"; echo "--"; '
+              'echo "$AUTONMI_VLLM_RESTARTS|$AUTONMI_MODEL|$AUTONMI_VENV|${PATH%%:*}|$HF_HUB_OFFLINE|$TMPDIR"')
     env = {"PATH": os.environ["PATH"], "FUSION_SCRATCH": str(tmp_path / "scratch"), "FUSION_ENV": str(tmp_path / "venv")}
     done = subprocess.run(["bash", "-c", script, "-", str(MODEL_ENV)], env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
@@ -167,13 +167,13 @@ def test_the_model_jobs_env_file_sets_the_serving_flags_and_no_secret(tmp_path):
     assert names and not [n for n in names if secret.search(n)]
 
 
-# The assignments of AUTONMI's jobs/local.env.example (commit e20861a), a FIXTURE copy so that the test needs no
-# AUTONMI checkout: its RASCAL_VENV and RASCAL_MODEL are placeholders.
-LOCAL_ENV_EXAMPLE = """RASCAL_VENV=/path/to/venv
-RASCAL_OVERLAY=
-RASCAL_RUNS=/path/to/runs
-RASCAL_MODEL=${RASCAL_MODEL:-/path/to/Qwen3-8B}
-RASCAL_CUDART=
+# The assignments of AUTONMI's jobs/local.env.example (v0.1.0), a FIXTURE copy so that the test needs no
+# AUTONMI checkout: its AUTONMI_VENV and AUTONMI_MODEL are placeholders.
+LOCAL_ENV_EXAMPLE = """AUTONMI_VENV=/path/to/venv
+AUTONMI_OVERLAY=
+AUTONMI_RUNS=/path/to/runs
+AUTONMI_MODEL=${AUTONMI_MODEL:-/path/to/Qwen3-8B}
+AUTONMI_CUDART=
 SLURM_ACCOUNT=
 SLURM_CPU_PARTITION=
 SLURM_GPU_PARTITION=
@@ -185,7 +185,7 @@ def test_the_env_file_sourced_last_in_local_env_wins_over_the_examples_placehold
     """The README's one-time setup: AUTONMI's jobs/local.env copied from its local.env.example, the Slurm values
     set, and the line that sources launch/stellar_ai_model.env last; sourced as jobs/submit and model.sh source it
     (set -euo pipefail). The model job gets the campaign venv and the Nemotron weights on scratch, not the
-    example's placeholders, also with a RASCAL_MODEL left in the environment; FUSION_MODEL_PATH names other
+    example's placeholders, also with a AUTONMI_MODEL left in the environment; FUSION_MODEL_PATH names other
     weights."""
     local = tmp_path / "local.env"
     local.write_text(LOCAL_ENV_EXAMPLE + "SLURM_ACCOUNT=x\nSLURM_GPU_PARTITION=gpu\nSLURM_GPU_GRES=gpu:8\n"
@@ -194,14 +194,14 @@ def test_the_env_file_sourced_last_in_local_env_wins_over_the_examples_placehold
            "FUSION_ENV": "/scratch/me/venv"}
 
     def sourced(**extra) -> list[str]:
-        script = 'set -euo pipefail; source "$1"; echo "$RASCAL_MODEL|$RASCAL_VENV|$SLURM_GPU_GRES"'
+        script = 'set -euo pipefail; source "$1"; echo "$AUTONMI_MODEL|$AUTONMI_VENV|$SLURM_GPU_GRES"'
         done = subprocess.run(["bash", "-c", script, "-", str(local)], env={**env, **extra}, capture_output=True,
                               text=True)
         assert done.returncode == 0, done.stderr
         return done.stdout.strip().split("|")
 
     weights = "/scratch/me/models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4"
-    assert sourced() == sourced(RASCAL_MODEL="/old/Qwen3-8B") == [weights, "/scratch/me/venv", "gpu:8"]
+    assert sourced() == sourced(AUTONMI_MODEL="/old/Qwen3-8B") == [weights, "/scratch/me/venv", "gpu:8"]
     assert sourced(FUSION_MODEL_PATH="/scratch/me/other")[0] == "/scratch/me/other"
 
 
@@ -230,7 +230,7 @@ def stellar_env(tmp_path, job: str, **extra) -> dict:
     (tmp_path / "autonmi" / "jobs" / "local.env").write_text("")
     return {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FUSION_MINIAPP_DIR": str(ROOT),
             "FUSION_ENV": str(tmp_path / "venv"), "FUSION_SCRATCH": str(tmp_path / "scratch"),
-            "RASCAL_REPO": str(tmp_path / "autonmi"), "SLURM_JOB_ID": job, "SLURM_JOB_NAME": "test",
+            "AUTONMI_REPO": str(tmp_path / "autonmi"), "SLURM_JOB_ID": job, "SLURM_JOB_NAME": "test",
             "TOOL_LOG": str(tmp_path / "tools.log"), **extra}
 
 
@@ -304,10 +304,10 @@ def test_a_dry_run_prints_the_launch_and_runs_nothing(tmp_path, how):
                           capture_output=True, text=True, timeout=60)
     assert both.returncode == 2 and "not both" in both.stderr
     if how == "this node":   # a dry run needs no AUTONMI checkout; a launch without its scratch folder does not start
-        bare = {k: v for k, v in env.items() if k != "RASCAL_REPO"}
+        bare = {k: v for k, v in env.items() if k != "AUTONMI_REPO"}
         dry_bare = subprocess.run(["bash", str(STELLAR)], cwd=tmp_path, env=bare, capture_output=True, text=True,
                                   timeout=60)
-        assert dry_bare.returncode == 0 and "bash \\$RASCAL_REPO/jobs/model.sh" in dry_bare.stdout, dry_bare.stderr
+        assert dry_bare.returncode == 0 and "bash \\$AUTONMI_REPO/jobs/model.sh" in dry_bare.stdout, dry_bare.stderr
         unset = subprocess.run(["bash", str(STELLAR)], cwd=tmp_path, env={k: v for k, v in env.items()
                                                                            if k != "FUSION_SCRATCH"},
                                capture_output=True, text=True, timeout=60)

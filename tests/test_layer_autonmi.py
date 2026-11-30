@@ -15,7 +15,7 @@ Each AUTONMI run is also compared with a reference recorded from the LangGraph l
 cases): its results_sha256, exact counts, parent files and model requests. The live LangGraph run is
 compared with the same reference, so a change to either layer shows.
 
-Needs the AUTONMI framework (the package `autonmi`, installed separately) and Flowgentic 0.6
+Needs the AUTONMI framework (the package `autonmi`, v0.1.0, installed separately) and Flowgentic 0.7
 (requirements-autonmi.txt); skipped without them.
 """
 import asyncio
@@ -58,9 +58,9 @@ pytest.importorskip("autonmi", reason=f"needs {WHY}")
 for _module in ("wfMiniAPI.api", "radical.asyncflow"):
     pytest.importorskip(_module, reason=f"needs {WHY}")
 try:
-    from flowgentic.host import current_agent  # noqa: F401  (Flowgentic 0.6's public runner API)
+    from flowgentic.host import current_agent  # noqa: F401  (Flowgentic's public runner API, since 0.6)
 except ImportError:
-    pytest.skip(f"needs Flowgentic 0.6: {WHY}", allow_module_level=True)
+    pytest.skip(f"needs Flowgentic 0.7: {WHY}", allow_module_level=True)
 
 ENTRY = {"autonmi": "fusion_miniapp.layer_autonmi", "langgraph": "fusion_miniapp.run"}
 ROLES = ("coordinator", "generator", "evaluator", "monitor")   # each campaign's roles on the AUTONMI layer
@@ -286,7 +286,7 @@ def assert_agents_per_campaign(out: Path, rec: dict) -> None:
     assert {k: c["ok"] for k, c in checks.items()} == dict.fromkeys((
         "every_campaign_reports", "every_agent_finishes", "evaluations_and_model_calls_as_planned",
         "every_message_received", "lookups_match_autonmi", "store_holds_only_the_memories",
-        "every_agent_has_a_row"), True), checks
+        "every_agent_has_a_row", "every_done_agent_has_its_result"), True), checks
     assert checks["store_holds_only_the_memories"]["detail"] == {"saved_states_left": 0, "memories": n,
                                                                   "campaigns_reported": n}
 
@@ -582,8 +582,10 @@ def test_under_dragon_the_gpu_list_reaches_every_inner_loop_task(tmp_path, monke
     """workers.gpu_per_worker with the real inner loop under Dragon: RHAPSODY starts the workers, so the definition
     carries the head's GPU list and a counter file in the run folder (miniapp_workflow; AUTONMI's Campaign is a
     stand-in here that stops there), each population's evaluate task tool runs sim.evaluate_placed, and every
-    task's arguments carry both. Without the list (locally, or the fixture) the tool runs evaluate, as before."""
-    from fusion_miniapp import layer_autonmi as L, sim
+    task's arguments carry both. Locally the list places sim_pool's workers (pool.on_gpu), and the tool runs
+    pool.evaluate_on_gpu, which puts each worker on its GPU again in every task (AUTONMI empties the GPU variables
+    before each). Without the list (or with the fixture) the tool runs evaluate, as before."""
+    from fusion_miniapp import layer_autonmi as L, pool, sim
 
     class Stop(Exception):
         pass
@@ -601,6 +603,7 @@ def test_under_dragon_the_gpu_list_reaches_every_inner_loop_task(tmp_path, monke
         asyncio.run(L.miniapp_workflow(a, knobs, None, tmp_path, None, None, L.LiveLine(local=False, out=tmp_path)))
     definition = seen["definition"]
     assert definition.placement == {"gpu_counter": str(tmp_path / L.GPU_COUNTER_FILE), "gpus": ["4", "5"]}
+    assert not definition.placed_locally
     assert seen["config"].runtime == "dragon" and seen["config"].population.executor is None
     ids = [f"a0/{n}" for n in L.agent_names(knobs)]
     placed = L.Script(definition, SimpleNamespace(index=0, agent_ids=ids, state={}, store=None))
@@ -614,6 +617,14 @@ def test_under_dragon_the_gpu_list_reaches_every_inner_loop_task(tmp_path, monke
         assert plain.evaluate.fn is (sim.evaluate if which == "real" else sim.evaluate_fixture)
         assert "gpus" not in plain.evaluate.prepare("a0/monitor0", "c0", {"params": {}, "candidate_idx": 0,
                                                                            "generation": 0, "seed": 0})
+    a.runtime = "local"
+    with pytest.raises(Stop):
+        asyncio.run(L.miniapp_workflow(a, knobs, None, tmp_path, None, None, L.LiveLine(local=True, out=tmp_path)))
+    local = seen["definition"]
+    assert local.placement is None and local.placed_locally
+    assert seen["config"].population.executor == f"{L.MODULE}:sim_pool"
+    pop = SimpleNamespace(index=2, agent_ids=ids, state={}, store=None)
+    assert L.Script(local, pop).evaluate.fn is pool.evaluate_on_gpu
 
 
 def test_a_population_in_a_process_of_its_own_hands_its_figures_to_the_head(tmp_path):
@@ -1554,7 +1565,7 @@ def test_every_id_seen_outside_the_agents_is_the_campaigns(tmp_path):
     lookups (the abstract differs for a4 and a4/generator) and the store key of its memory are a4's."""
     import types
 
-    from rascal.store import MemoryStore
+    from flowgentic.store import MemoryStore
 
     from fusion_miniapp import tools
     from fusion_miniapp.layer_autonmi import Fusion, Script
@@ -1717,7 +1728,7 @@ ASYNC_ARGS = ("--preset", "smoke", "--sim", "fixture", "--agents", "20", "--popu
 ASYNC_CHECKS = ("every_campaign_reports", "every_agent_finishes", "evaluations_and_model_calls_as_planned",
                 "every_message_received", "lookups_match_autonmi", "store_holds_only_the_memories",
                 "each_candidate_evaluated_once", "survivors_within_the_population", "inner_loops_within_the_slots",
-                "candidates_waiting_within_take", "every_agent_has_a_row")
+                "candidates_waiting_within_take", "every_agent_has_a_row", "every_done_agent_has_its_result")
 
 
 @pytest.fixture(scope="module")
@@ -1926,7 +1937,7 @@ def test_verify_catches_each_broken_invariant(async_run):
     its check (and only the checks that read it): evaluations per campaign, each candidate once, every message
     received, the survivors, inner loops and candidates waiting within their bounds, and each role's counts
     within their bounds, tied to its cycles, with no model calls."""
-    from rascal.store import MemoryStore
+    from flowgentic.store import MemoryStore
 
     from fusion_miniapp.layer_autonmi import Fusion
 
@@ -2092,7 +2103,7 @@ def test_the_stellarai_settings_reach_every_request(tmp_path, mode, thinking):
 
 
 PLANTED = {"key": "planted-servers-key-5d1e9c", "VLLM_API_KEY": "planted-vllm-env-key-77ab", "HF_TOKEN":
-           "planted-hf-token-0c3f", "RASCAL_EXTRA_KEY": "planted-rascal-key-91e2"}   # FAKE secrets, for the tests
+           "planted-hf-token-0c3f", "AUTONMI_EXTRA_KEY": "planted-autonmi-key-91e2"}   # FAKE secrets, for the tests
 
 
 def fake_fleet(folder: Path, urls: list[str]) -> Path:
@@ -2106,7 +2117,7 @@ def fake_fleet(folder: Path, urls: list[str]) -> Path:
     (folder / "gpu.csv").write_text("2026/11/24 00:00:00.000, 0, 97, 150000\n")
     log = [f"INFO line {i}" for i in range(800)]
     log[3] = f"non-default args: {{'api_key': '{PLANTED['key']}', 'port': 8100}}"
-    log[5] = f"env VLLM_API_KEY={PLANTED['VLLM_API_KEY']} RASCAL_EXTRA_KEY={PLANTED['RASCAL_EXTRA_KEY']}"
+    log[5] = f"env VLLM_API_KEY={PLANTED['VLLM_API_KEY']} AUTONMI_EXTRA_KEY={PLANTED['AUTONMI_EXTRA_KEY']}"
     (folder / "vllm-0.log").write_text("\n".join(log) + "\n")
     (folder / "model-123.out").write_text(f"model job 123, token {PLANTED['HF_TOKEN']}\n")
     (folder / "hf_token").write_text(PLANTED["HF_TOKEN"] + "\n")
@@ -2125,7 +2136,7 @@ def test_a_planted_secret_never_reaches_a_copied_setup_file(tmp_path, monkeypatc
     """copy_model_service (record.extras, --llm openai) on a fake model job's folder, with planted FAKE secrets in
     its files and in the environment: the key file and the files named for secrets (also in the plural: secrets.json,
     tokens.txt, api_keys.txt) are not copied; the log is copied as its first 500 lines; environment.txt keeps only
-    the allowed variables (not VLLM_API_KEY, HF_TOKEN or a RASCAL_ variable named as a key, nor one of another
+    the allowed variables (not VLLM_API_KEY, HF_TOKEN or a AUTONMI_ variable named as a key, nor one of another
     prefix); every planted secret in a copied file is left out (each stretch counted): the environment's wherever
     they are, also one that holds another (no part of it stays, in either order), and those only the files hold
     where a secret-named name sets them (NAME=, "name":, --name, a URL's user; also as another name's value,
@@ -2149,14 +2160,14 @@ def test_a_planted_secret_never_reaches_a_copied_setup_file(tmp_path, monkeypatc
         (tmp_path / "fleet" / name).write_text("planted-in-a-secret-named-file\n")
     for k in [k for k in os.environ if SECRET_NAME.search(k)]:   # this machine's own: the planted ones alone
         monkeypatch.delenv(k)
-    for k in ("VLLM_API_KEY", "HF_TOKEN", "RASCAL_EXTRA_KEY"):
+    for k in ("VLLM_API_KEY", "HF_TOKEN", "AUTONMI_EXTRA_KEY"):
         monkeypatch.setenv(k, PLANTED[k])
     for k, v in NESTED.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("SHORT_TOKEN", "1")
     monkeypatch.setenv("SLURM_JOB_ID", "123")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
-    monkeypatch.setenv("RASCAL_MODEL_NAME", f"stand-in {PLANTED['key']}")   # an allowed variable holding the key
+    monkeypatch.setenv("AUTONMI_MODEL_NAME", f"stand-in {PLANTED['key']}")   # an allowed variable holding the key
     monkeypatch.setenv("UNLISTED_SETTING", "not in the snapshot")
     got = copy_model_service(endpoints, None, tmp_path / "run")
     copied = tmp_path / "run" / "model_service"
@@ -2165,7 +2176,7 @@ def test_a_planted_secret_never_reaches_a_copied_setup_file(tmp_path, monkeypatc
     assert sorted(p.name for p in copied.iterdir()) == got["files"]
     assert got["not_copied"] == ["api-key", "api_keys.txt", "hf_token", "secrets.json", "tokens.txt"]
     assert got["removed_by_the_check"] == []
-    # the log's 3, the job output's 1, RASCAL_MODEL_NAME's 1; launch.sh's 6 (the nested pair as one), config.json's
+    # the log's 3, the job output's 1, AUTONMI_MODEL_NAME's 1; launch.sh's 6 (the nested pair as one), config.json's
     # 1, pip-freeze.txt's 1
     assert got["secrets_left_out"] == 13
     planted = [*PLANTED.values(), *IN_FILES_ONLY.values(), *NESTED.values(), "planted-in-a-secret-named-file"]
@@ -2178,8 +2189,8 @@ def test_a_planted_secret_never_reaches_a_copied_setup_file(tmp_path, monkeypatc
     assert len(log) == LOG_HEAD_LINES and log[3].count(LEFT_OUT.decode()) == 1 and log[0] == "INFO line 0"
     env = dict(x.split("=", 1) for x in (copied / "environment.txt").read_text().splitlines())
     assert env["SLURM_JOB_ID"] == "123" and env["CUDA_VISIBLE_DEVICES"] == "0,1" and "PATH" in env
-    assert env["RASCAL_MODEL_NAME"] == "stand-in " + LEFT_OUT.decode()
-    assert not {"VLLM_API_KEY", "HF_TOKEN", "RASCAL_EXTRA_KEY", "UNLISTED_SETTING"} & set(env)
+    assert env["AUTONMI_MODEL_NAME"] == "stand-in " + LEFT_OUT.decode()
+    assert not {"VLLM_API_KEY", "HF_TOKEN", "AUTONMI_EXTRA_KEY", "UNLISTED_SETTING"} & set(env)
     assert (copied / "endpoints").read_text() == "http://node1:8100\n"
     assert (copied / "gpu.csv").read_bytes() == (tmp_path / "fleet" / "gpu.csv").read_bytes()   # "1" not looked for
     launch = (copied / "launch.sh").read_text()
@@ -2264,7 +2275,7 @@ def test_the_record_toggle_adds_the_model_calls_extras(tmp_path):
         knobs = {**SERVER_KNOBS, "llm": {**SERVER_KNOBS["llm"], **STELLAR_LLM}, "campaign": {"mode": "async"},
                  "record": {"extras": True}}
         env = {**{k: v for k, v in os.environ.items() if not SECRET_NAME.search(k)},   # the planted ones alone
-               **{k: PLANTED[k] for k in ("VLLM_API_KEY", "HF_TOKEN", "RASCAL_EXTRA_KEY")}}
+               **{k: PLANTED[k] for k in ("VLLM_API_KEY", "HF_TOKEN", "AUTONMI_EXTRA_KEY")}}
         rec = run("autonmi", tmp_path, *SERVER_ARGS, "--knobs", knob_file(tmp_path, knobs), "--populations", "2",
                   "--endpoints-file", str(endpoints), "--api-key-file", str(tmp_path / "fleet" / "api-key"), env=env)
         from_one, from_two = one.take(), two.take()
@@ -2311,7 +2322,7 @@ def test_the_record_toggle_adds_the_model_calls_extras(tmp_path):
     ms = svc["model_service"]
     assert ms["files"] == sorted(["endpoints", "gpu.csv", "vllm-0.log", "model-123.out", "environment.txt"])
     assert ms["not_copied"] == ["api-key", "hf_token"] and ms["removed_by_the_check"] == []
-    assert ms["secrets_left_out"] == 4   # the log's 3 (the key, VLLM_API_KEY's, RASCAL_EXTRA_KEY's), the job output's 1
+    assert ms["secrets_left_out"] == 4   # the log's 3 (the key, VLLM_API_KEY's, AUTONMI_EXTRA_KEY's), the job output's 1
     leaked = [str(f) for f in (tmp_path / "autonmi").rglob("*") if f.is_file()
               and any(s.encode() in f.read_bytes() for s in PLANTED.values())]
     assert leaked == []
@@ -2643,8 +2654,8 @@ def test_the_notes_falling_back_change_no_result_in_the_generations_mode(tmp_pat
 
 
 def test_llm_outage_s_and_thinking_off_reach_the_wait_for_the_model_servers(tmp_path, monkeypatch):
-    """llm.outage_s (how long a call waits out a server that went away) and llm.thinking off (AUTONMI's
-    THINKING_OFF, which its transports send on every call) are what the layer passes to AUTONMI's
+    """llm.outage_s (how long a call waits out a server that went away) and llm.thinking off (ModelSettings'
+    default thinking_off, which AUTONMI's transports send on every call) are what the layer passes to AUTONMI's
     wait_for_servers."""
     from autonmi import models
 
@@ -2664,7 +2675,10 @@ def test_llm_outage_s_and_thinking_off_reach_the_wait_for_the_model_servers(tmp_
                                 modes=("generations", "async"))
     with pytest.raises(Stop):
         asyncio.run(layer_autonmi.miniapp_workflow(a, knobs, None, tmp_path, None, None, layer_autonmi.LiveLine()))
-    assert seen["outage_s"] == 300 and seen["thinking_off"] == models.THINKING_OFF and seen["name"] == "stand-in"
+    assert seen["outage_s"] == 300 and seen["name"] == "stand-in"
+    assert "thinking_off" not in seen   # ModelSettings' default: {enable_thinking: false} on every call
+    settings = {k: v for k, v in seen.items() if k != "wait_s"}
+    assert models.ModelSettings(**settings).thinking_off == {"enable_thinking": False}
 
 
 def test_the_notes_change_no_result_in_the_generations_mode(tmp_path):
@@ -2690,7 +2704,7 @@ def test_verify_catches_broken_model_call_counts(async_calls_run):
     """AUTONMI's check of the roles' calls on the stub run's own rows: each break of an agent's counts (a
     Monitor that did not ask for its note, a Generator take without its call, more replies than tries, a
     fallback beyond the calls asked) fails evaluations_and_model_calls_as_planned alone."""
-    from rascal.store import MemoryStore
+    from flowgentic.store import MemoryStore
 
     from fusion_miniapp.layer_autonmi import Fusion
 
