@@ -56,7 +56,7 @@ streams its campaigns' lines to `agents-p<index>.jsonl`, as each agent process o
 record.write merges them. Exit status as run.py's: 0 when the record passes and so do AUTONMI's checks,
 1 when not, 143 when SIGTERM or Ctrl-C interrupted the run.
 
-Needs the AUTONMI framework (the package `autonmi`, installed separately) and Flowgentic 0.6
+Needs the AUTONMI framework (the package `autonmi`, v0.1.0, installed separately) and Flowgentic 0.7
 (requirements-autonmi.txt).
 """
 from __future__ import annotations
@@ -87,6 +87,7 @@ from pathlib import Path
 
 import numpy as np
 from autonmi import AgentSpec, Campaign, CampaignConfig, Check
+from autonmi.models import ModelSettings
 from autonmi.population import PopulationConfig
 from autonmi.scripted import Done, Lookup, Remember, Report, ScriptedAgent, Simulate
 from flowgentic.fleet import Reply, Usage
@@ -100,10 +101,10 @@ from wfMiniAPI.api import MiniApp
 from fusion_miniapp import decide, knobs as knob_files, monitor, record, run, tools, trace
 from fusion_miniapp.llm import REPLY_TOKENS, StubLLM
 
-# The AUTONMI framework's commit this layer is tested on: origin/MTU-188-framework (its PR #16). An editable
-# install runs whatever its clone has checked out (MTU-188-retry, for one, turns on reruns), so the run record
-# names the commit imported, and a run on another commit, or on changed files, warns once (autonmi_pin).
-AUTONMI_COMMIT = "e20861a8cf5d996c4b1fb332f57d7758bfeb4c75"
+# The AUTONMI framework's commit this layer is tested on: its release v0.1.0. An editable install runs whatever
+# its clone has checked out, so the run record names the commit imported, and a run on another commit, or on
+# changed files, warns once (autonmi_pin).
+AUTONMI_COMMIT = "88f964a4dc46ca730253b5a2f34d515ca98765a3"
 # Under `python -m dragon -s .../layer_autonmi.py` (and `python -m`) this file runs as __main__. The
 # definition and the simulation pools' factory are taken from the module of this name instead, so the
 # populations' processes can unpickle them, and so _POOLS is the list the factory fills.
@@ -491,15 +492,15 @@ class StubTransport:
                      usage=Usage(prompt_tokens=prompt, completion_tokens=len(text) // 4))
 
 
-def transport_settings(model: dict | None) -> dict:
+def transport_settings(model: ModelSettings | None) -> dict:
     """What a fleet's transport sends with every call besides the call's own fields: for the model job's servers,
-    AUTONMI's settings (autonmi.models.transport: the served model's name, temperature 0, max_tokens, and
+    AUTONMI's settings (its transports, autonmi.models: the served model's name, temperature 0, max_tokens, and
     thinking_off as chat-template arguments in its extra_body); for the stub, its name alone (model None)."""
     if model is None:
         return {"model": StubTransport.model}
-    out = {"model": model["name"], "temperature": 0, "max_tokens": int(model.get("max_tokens", 512))}
-    if model.get("thinking_off"):
-        out["extra_body"] = {"chat_template_kwargs": dict(model["thinking_off"])}
+    out = {"model": model.name, "temperature": 0, "max_tokens": int(model.max_tokens)}
+    if model.thinking_off:
+        out["extra_body"] = {"chat_template_kwargs": dict(model.thinking_off)}
     return out
 
 
@@ -723,6 +724,7 @@ class Fusion:
         self.transport = transport_settings(None)   # what the transports send with every call (record.extras)
         # workers.gpu_per_worker under Dragon: {"gpu_counter", "gpus"} for sim.evaluate_placed (miniapp_workflow)
         self.placement: dict | None = None
+        self.placed_locally = False   # workers.gpu_per_worker locally: pool.evaluate_on_gpu (miniapp_workflow)
         self.head_pid = os.getpid()   # a population whose build runs in another process (under Dragon) hands its
         self.lag, self.writer = None, None   # loop's lag (record.LoopLag) and live counts to the head by file
 
@@ -854,7 +856,7 @@ class Fusion:
         Monitors' together per campaign (which slot takes which candidate
         is the queue's), and each Monitor one evaluation, one report and one message sent per candidate it
         took; every message received (none left); the lookups against AUTONMI's own count; and the store at
-        the end: no agent's saved state (ScriptRunner's script/p<index>/<agent>, kept while it is
+        the end: no agent's saved state (autonmi.scripted's script/p<index>/<agent>, kept while it is
         suspended), and each reported campaign's memory under its campaign id, campaign/a<i>. In the
         asynchronous mode the counts are bounds, with that mode's invariants (_verify_async)."""
         n, exp, msgs = self.knobs["agents"]["count"], decide.expected_by_role(self.knobs), messages(self.knobs)
@@ -1104,6 +1106,8 @@ class Script:
         fn, place = run.sim_function(definition.sim), definition.placement or {}
         if place:   # under Dragon with workers.gpu_per_worker: each worker placed from inside its task
             from fusion_miniapp.sim import evaluate_placed as fn
+        elif definition.placed_locally:   # locally, sim_pool's workers placed by pool.on_gpu: again in each task
+            from fusion_miniapp.pool import evaluate_on_gpu as fn   # (AUTONMI empties the GPU variables per task)
         # CROSS-CAMPAIGN [XC-R3] (see CROSS_CAMPAIGN_PLAN.md): P2 (planned, optional): with cross_campaign.reuse,
         #   prepare would look the candidate's grid key up again at take time in the process's ledger cache and pass
         #   another campaign's published result file to the worker beside the knobs. Each candidate stays one engine
@@ -1848,14 +1852,14 @@ def _get(url: str, key: str | None, timeout: float = 10.0) -> bytes:
         return r.read()
 
 
-def check_served_model(model: dict, name: str, context: list | None = None) -> list[dict]:
+def check_served_model(model: ModelSettings, name: str, context: list | None = None) -> list[dict]:
     """Every server of the model job lists `name` (llm.model) in its /v1/models, or ModelServiceError. The
     distinct entries they list for it (id and owned_by: who the server says serves it), for the record; and
     into `context` each server's max_model_len, when it gives one (vLLM does)."""
     from autonmi.models import api_key
 
     key, served = api_key(model), []
-    for url in model["endpoints"]:
+    for url in model.endpoints:
         try:
             data = json.loads(_get(url.rstrip("/") + "/v1/models", key)).get("data", [])
         except Exception as exc:   # noqa: BLE001 - any failure refuses the run, with its reason
@@ -1873,15 +1877,15 @@ def check_served_model(model: dict, name: str, context: list | None = None) -> l
     return served
 
 
-def vllm_sampler(model: dict, tries: int = 3, pause_s: float = 2.0):
+def vllm_sampler(model: ModelSettings, tries: int = 3, pause_s: float = 2.0):
     """AUTONMI's VllmSampler over the model job's servers, every 2 s (5 s past 50 servers: it reads them one
     after another), when every server answers /metrics with vLLM's running count, each given `tries` tries
     `pause_s` apart; else (None, why not). All or none: AUTONMI compares the servers' token counts with all
     the fleets' calls."""
     from autonmi.models import api_key
-    from rascal.telemetry.vllm import VllmSampler, fetch, parse
+    from autonmi.vllm import VllmSampler, fetch, parse
 
-    key, urls = api_key(model), model["endpoints"]
+    key, urls = api_key(model), list(model.endpoints)
     for url in urls:
         for attempt in range(tries):
             try:
@@ -1925,7 +1929,7 @@ SET_BY_NAME = (re.compile(rb"""(?<![\w.-])([A-Za-z_][\w.-]*)["']?[ \t]*[:=][ \t]
                re.compile(rb"""(?<![\w-])--([A-Za-z][\w-]*)(?:=|[ \t]+)""" + _VALUE))
 URL_USER = re.compile(rb"://([^/\s@'\"]+)@")   # a URL's user and password (pip freeze's git+https://<token>@...)
 # the environment snapshot's variables: these prefixes and names
-ENV_PREFIXES = ("RASCAL_", "SLURM_", "CUDA_", "VLLM_", "FLASHINFER_", "TRITON_")
+ENV_PREFIXES = ("AUTONMI_", "SLURM_", "CUDA_", "VLLM_", "FLASHINFER_", "TRITON_")
 ENV_NAMES = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "PATH", "TMPDIR")
 LOG_HEAD_LINES = 500   # a log is copied as its head: version, non-default arguments, KV-cache memory
 LEFT_OUT = b"[secret left out]"
@@ -2262,12 +2266,13 @@ async def miniapp_workflow(a, knobs: dict, flow, out: Path, app, work_root: str 
     k = knobs["llm"]
     model, context = None, []
     if k["mode"] == "openai":   # the model job's servers, once all answer; the thinking budget is per call
-        from autonmi.models import THINKING_OFF, wait_for_servers
+        from autonmi.models import wait_for_servers
 
-        # llm.thinking off: chat_template_kwargs {enable_thinking: false} on every call (the transports' own)
+        # llm.thinking off: chat_template_kwargs {enable_thinking: false} on every call (the transports' own:
+        # ModelSettings' default thinking_off); on: {} sends no chat-template arguments
         model = await wait_for_servers(a.endpoints_file, a.api_key_file, wait_s=a.model_wait, name=k["model"],
                                        timeout_s=k["timeout_s"], outage_s=k["outage_s"],
-                                       thinking_off=THINKING_OFF if k["thinking"] == "off" else {})
+                                       **({} if k["thinking"] == "off" else {"thinking_off": {}}))
         live.served = await asyncio.to_thread(check_served_model, model, k["model"], context)   # before any campaign
         if a.no_vllm_metrics:
             live.why_no_sampler = "--no-vllm-metrics"
@@ -2276,7 +2281,7 @@ async def miniapp_workflow(a, knobs: dict, flow, out: Path, app, work_root: str 
         if live.sampler is None and not a.no_vllm_metrics:
             print(f"[fusion/autonmi] warning: the model servers' decoding counts are not recorded "
                   f"({live.why_no_sampler})", file=sys.stderr, flush=True)
-    live.servers = list(model["endpoints"]) if model else None   # each fleet's replicas, in order (None: the stub)
+    live.servers = list(model.endpoints) if model else None   # each fleet's replicas, in order (None: the stub)
     definition = importlib.import_module(MODULE).Fusion(knobs, a.sim, out, work_root)
     definition.live = live.counts
     definition.context = min(context) if context else None   # the prompt-length check (Script._ask)
@@ -2284,6 +2289,7 @@ async def miniapp_workflow(a, knobs: dict, flow, out: Path, app, work_root: str 
     gpus = importlib.import_module(MODULE)._GPUS   # workers.gpu_per_worker (inner_loop_gpus)
     if a.runtime == "dragon" and gpus:   # RHAPSODY starts the workers: each places itself in its first task
         definition.placement = {"gpu_counter": str(out / GPU_COUNTER_FILE), "gpus": list(gpus)}
+    definition.placed_locally = a.runtime == "local" and a.sim == "real" and bool(gpus)   # sim_pool's (on_gpu)
     # locally, the populations' simulations run on run.py's pools; under Dragon, on RHAPSODY's native backend
     executor = f"{MODULE}:{'sim_pool' if a.sim == 'real' else 'fixture_pool'}" if a.runtime == "local" else None
     campaign = Campaign(

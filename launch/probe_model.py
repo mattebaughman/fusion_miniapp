@@ -74,10 +74,10 @@ def role_requests(knobs: dict) -> list[dict]:
 def request_body(knobs: dict, req: dict) -> dict:
     """The request's body as the run's fleet sends it: AUTONMI's transport settings for the served model, then the
     call's fields (layer_autonmi.sent), the Generator's schema, and the messages."""
-    from autonmi.models import THINKING_OFF
+    from autonmi.models import ModelSettings
 
-    k = knobs["llm"]
-    model = {"name": k["model"], "thinking_off": THINKING_OFF if k["thinking"] == "off" else {}}
+    k = knobs["llm"]   # llm.thinking off: ModelSettings' default thinking_off, as in the run (miniapp_workflow)
+    model = ModelSettings(name=k["model"], **({} if k["thinking"] == "off" else {"thinking_off": {}}))
     body = layer_autonmi.sent(layer_autonmi.transport_settings(model),
                               layer_autonmi.request_fields(knobs, decide.budget(knobs, 0), req["reply_tokens"]))
     if req.get("response_format"):
