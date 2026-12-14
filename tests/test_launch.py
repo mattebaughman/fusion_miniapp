@@ -39,6 +39,8 @@ if "probe" in args:
            "MEMBERWORK": str(scratch), "SLURM_JOB_ACCOUNT": "TEST", "SLURM_JOB_ID": "23",
            "SLURM_JOB_NAME": "test", "SLURM_CPUS_PER_TASK": "32", "SLURM_RESTART_COUNT": "0",
            "SLURM_TMPDIR": str(tmp_path / "node scratch"), "STEP_LOG": str(marker)}
+    # Some clusters export module as a bash function, which shadows the test executable.
+    env.pop("BASH_FUNC_module%%", None)
     user_knobs = tmp_path / "custom knobs.yaml"
     user_knobs.write_text("sim:\n  device: cpu\n")
     script = ROOT / "launch" / f"{site}.sbatch"
@@ -225,7 +227,8 @@ def stellar_env(tmp_path, job: str, **extra) -> dict:
     first, a scratch folder, a fake AUTONMI checkout (FIXTURE), and FIXTURE tools first on PATH."""
     venv = tmp_path / "venv" / "bin"
     venv.mkdir(parents=True, exist_ok=True)
-    (venv / "activate").write_text(f'export PATH="{Path(sys.executable).parent}:$PATH"\n')
+    # Keep tool fixtures ahead of any real dragon-cleanup installed beside Python.
+    (venv / "activate").write_text(f'export PATH="{tmp_path / "bin"}:{Path(sys.executable).parent}:$PATH"\n')
     (tmp_path / "autonmi" / "jobs").mkdir(parents=True, exist_ok=True)
     (tmp_path / "autonmi" / "jobs" / "local.env").write_text("")
     return {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FUSION_MINIAPP_DIR": str(ROOT),

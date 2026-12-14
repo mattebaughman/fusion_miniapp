@@ -123,3 +123,13 @@ def test_the_asynchronous_mode_refuses_outer_generator_mutation_unless_the_model
             knobs.validate({**mutation, "llm": {"mode": mode}}, modes=both)
     assert knobs.validate({**mutation, "llm": {"mode": "off"}}, modes=both)["outer"]["generator"] == "mutation"
     assert knobs.validate({"outer": {"generator": "mutation"}}, modes=both)["outer"]["generator"] == "mutation"
+
+
+def test_stellar_autonmi_overlay_keeps_gpu_placement_layer_specific():
+    machines = knobs.PRESETS_DIR / "machines"
+    base = knobs.load(machines / "stellar_ai.yaml")
+    smoke = knobs.load(machines / "stellar_ai_autonmi.yaml")
+    assert base["workers"]["gpu_per_worker"] is False
+    assert smoke["workers"]["gpu_per_worker"] is True
+    assert smoke["sim"]["device"] == "cuda" and smoke["llm"]["mode"] == "stub"
+    knobs.validate(smoke, modes=("generations", "async"))

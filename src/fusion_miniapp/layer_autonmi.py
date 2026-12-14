@@ -2208,7 +2208,7 @@ def dragon_real_guard(a: argparse.Namespace, knobs: dict) -> None:
 def own(out: Path) -> None:
     """--out as run.py takes it: not a folder that holds a run (the parent's logs append), and held by
     run.lock, also against a second run started at the same moment."""
-    used = [p.name for p in out.glob("*") if p.name in ("run_record.json", "agents.jsonl", "campaigns", "run.lock")
+    used = [p.name for p in out.glob("*") if p.name in ("run_record.json", "run_record.partial.json", "agents.jsonl", "campaigns", "run.lock")
             or p.name.startswith(("agents-", "part-"))] if out.is_dir() else []
     if used:
         raise knob_files.KnobError(f"--out {out} already holds a run ({', '.join(sorted(used))}); "
@@ -2762,7 +2762,8 @@ def workers_placed(a, out: Path) -> int:
 
 def write_record(a, knobs: dict, out: Path, *, wall_s: float, t_run: float, interrupted: bool, crashed: bool,
                  rc: int, loop_lag, device, threads, pin: dict | None = None, live: LiveLine | None = None) -> dict:
-    """run_record.json and agents.jsonl by record.write, one part per population; then AUTONMI's verdict
+    """Checkpoint run_record.partial.json and agents.jsonl before assembling the AUTONMI verdict.
+    Only publish run_record.json after adding the verdict
     (summary.json, by autonmi.assemble), its telemetry check with the populations' task counts
     (`telemetry_verdict`), and the framework's commit against its pin (`pin`, autonmi_pin) in its `autonmi`
     section; and the decoding metric's other counts in `speed` (decoding_metric). With record.extras also: each
@@ -2788,7 +2789,7 @@ def write_record(a, knobs: dict, out: Path, *, wall_s: float, t_run: float, inte
     refs = references(knobs)
     roles = {**dict.fromkeys(ROLES[:3], 1), "monitor": knobs["campaign"]["slots"]}   # agents per campaign
     rec = record.write(out, knobs=knobs, layer="autonmi", sim=a.sim, parts=parts, failed=failed, wall_s=wall_s,
-                       interrupted=interrupted, t_run=t_run, model_refs=refs, roles=roles)
+                       interrupted=interrupted, t_run=t_run, model_refs=refs, roles=roles, partial=True)
     if cut:   # their calls, the unfinished campaigns' too, against the phase of the campaigns that finished
         rec["speed"]["coverage"]["model_calls"] = (
             "every call up to the signal, the unfinished campaigns' included: llm_service, counts.by_role's model "
@@ -2861,6 +2862,7 @@ def write_record(a, knobs: dict, out: Path, *, wall_s: float, t_run: float, inte
     tmp = out / "run_record.json.tmp"
     tmp.write_text(json.dumps(rec, indent=1, default=str))
     os.replace(tmp, out / "run_record.json")
+    (out / "run_record.partial.json").unlink(missing_ok=True)
     return rec
 
 

@@ -232,3 +232,19 @@ def test_refused_reply_samples_are_opt_in_and_capped_across_sources(pair, tmp_pa
         row["knobs"]["record"]["extras"] = False
         write(folder, row)
     assert "unusable_samples" not in merge(tmp_path / "neither", a, b)["llm_service"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_partial_autonmi_record_is_never_a_merge_source(pair, tmp_path, legacy):
+    a, b = pair
+    partial = load(b)
+    del partial["autonmi"]
+    partial["status"] = "interrupted"
+    write(b, partial)
+    if not legacy:
+        (b / "run_record.json").rename(b / "run_record.partial.json")
+    out = tmp_path / "merged"
+    result = cli("merge_records", a, b, "--out", out, cwd=tmp_path)
+    assert result.returncode != 0
+    assert "partial" in result.stderr and str(b) in result.stderr
+    assert not (out / "run_record.json").exists()

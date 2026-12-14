@@ -644,7 +644,7 @@ def test_under_dragon_the_gpu_list_reaches_every_inner_loop_task(tmp_path, monke
     assert L.Script(local, pop).evaluate.fn is pool.evaluate_on_gpu
 
 
-def test_a_population_in_a_process_of_its_own_hands_its_figures_to_the_head(tmp_path):
+def test_a_population_in_a_process_of_its_own_hands_its_figures_to_the_head(tmp_path, monkeypatch):
     """Under Dragon each population runs in a process of its own (FAKED here: the definition's head_pid is another
     process's, and the population is built and ended by hand, with no agent run). Its build starts its event loop's
     lag probe and writes its live counts once a second; its rows write its lag, peak memory and gc thresholds, and
@@ -691,8 +691,20 @@ def test_a_population_in_a_process_of_its_own_hands_its_figures_to_the_head(tmp_
     assert (p["loop_lag"], p["peak_rss_mb"]) == (proc["loop_lag"], proc["peak_rss_mb"])
     (out / L.GPU_COUNTER_FILE).write_text("7")
     knobs = {**knobs, "workers": {**knobs["workers"], "gpu_per_worker": True}}
+    import autonmi.assemble
+    assemble = autonmi.assemble.assemble
+    checkpoints = []
+
+    def inspect_checkpoint(directory):
+        checkpoints.append(((directory / "run_record.json").exists(),
+                            json.loads((directory / "run_record.partial.json").read_text())))
+        return assemble(directory)
+
+    monkeypatch.setattr(autonmi.assemble, "assemble", inspect_checkpoint)
     rec = L.write_record(a, knobs, out, wall_s=1.0, t_run=time.time(), interrupted=False, crashed=False, rc=1,
                          loop_lag=None, device={}, threads=None)
+    assert len(checkpoints) == 1 and not checkpoints[0][0] and "autonmi" not in checkpoints[0][1]
+    assert "autonmi" in json.loads((out / "run_record.json").read_text())
     assert rec["speed"]["loop_lag"] == [proc["loop_lag"]]
     assert rec["autonmi"]["gc"]["thresholds"] == populations_thresholds
     assert rec["peak_rss_mb"]["agent_process_max"] == rec["peak_rss_mb"]["agent_processes_sum"] == proc["peak_rss_mb"]
