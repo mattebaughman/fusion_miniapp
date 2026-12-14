@@ -1,5 +1,9 @@
 # Fusion mini-app workflow
 
+**StellarAI integration branch.** Start with the [merge guide](STELLAR_AI.md) for the changes since
+PR #3 or the [multi-node launcher](launch/stellar_ai/) for setup, run profiles and offline analysis.
+The original launcher described below remains available.
+
 This is the "Fusion mini-app workflow" box at the top of the AUTONMI stack. Every agent campaign is the IGNOS
 fusion design loop: the parent's evolutionary outer loop, whose candidates are proposed, run, watched and judged
 by agents that make their own model calls, with the IGNOS inner loop (turned down) evaluating each candidate.

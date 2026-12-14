@@ -91,3 +91,16 @@ def test_sampler_recovers_a_torn_final_row(tmp_path):
         sample.recover_last_line(stream, log)
     assert log.read_bytes() == b'{"event":"start"}\n'
     assert next(tmp_path.glob("*.partial")).read_bytes() == b'{"t":'
+
+
+def test_transport_comparison_distinguishes_writes_with_identical_versions():
+    from runtime_info import reviewed_copy
+
+    method = """class PayloadBytesIO(StructIO):
+    def write(self, writer, payload):
+        super().write(writer, len(payload))
+        writer.write(bytes(payload.data))
+"""
+    assert reviewed_copy(method)
+    assert not reviewed_copy(method.replace("bytes(payload.data)", "payload.data"))
+    assert not reviewed_copy(method.replace("write(self", "other(self"))

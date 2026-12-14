@@ -13,6 +13,8 @@ import sys
 import threading
 import time
 
+from runtime_info import inventory as runtime_inventory
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -79,6 +81,7 @@ def run(args, hosts, fleet_cmd, app_cmd, stopped):
     job = args.job
     job.mkdir(mode=0o700, parents=True)
     (job / "fleet").mkdir()
+    (job / "controller-runtime.json").write_text(json.dumps(runtime_inventory(), indent=2) + "\n")
     (job / "scontrol-job.txt").write_text(f"JobId={os.environ['SLURM_JOB_ID']}\n")
     scratch = f"/tmp/fusion-{os.environ['SLURM_JOB_ID']}-{secrets.token_hex(6)}"
     (job / "node-tmp.txt").write_text(scratch + "\n")
