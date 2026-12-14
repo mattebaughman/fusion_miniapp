@@ -349,9 +349,10 @@ def call_share(by_role: dict, roles: dict, campaigns: int, lo: float, hi: float)
 
 def write(out: Path, *, knobs: dict, layer: str, sim: str, parts: list[dict], wall_s: float,
           failed: list[int] = (), interrupted: bool = False, t_run: float | None = None,
-          model_refs: dict | None = None, roles: dict | None = None) -> dict:
+          model_refs: dict | None = None, roles: dict | None = None, partial: bool = False) -> dict:
     """Merge the campaign lines of this run's agent processes (`parts`, those that wrote their counts) into
-    agents.jsonl and write run_record.json. `failed`: agent processes that wrote none; their campaigns are
+    agents.jsonl and write run_record.json. With `partial`, checkpoint the base record separately until
+    the caller adds its verdict. `failed`: agent processes that wrote none; their campaigns are
     missing. `t_run`: when the run started (epoch). `model_refs`: the references ({name: n}) of the model
     requests open at once, which the record gives when the calls' details carry their times (t_end,
     service_s, wait_s, recovery_s: the AUTONMI layer's), or a part gives them apart from its lines
@@ -560,9 +561,10 @@ def write(out: Path, *, knobs: dict, layer: str, sim: str, parts: list[dict], wa
     # touch check, and the model check passed; interrupted: SIGTERM or Ctrl-C; otherwise fail
     rec["status"] = "interrupted" if interrupted else "pass" if not failed and c["agents"] == a["count"] \
         and not c["agents_failed"] and not rec["touch_check"]["fail"] and not rec["llm_check"]["fail"] else "fail"
-    tmp = out / "run_record.json.tmp"              # written whole, then renamed into place
+    target = out / ("run_record.partial.json" if partial else "run_record.json")
+    tmp = target.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(rec, indent=1, default=str))
-    os.replace(tmp, out / "run_record.json")
+    os.replace(tmp, target)
     for part in parts:                             # only now: both files are in place
         Path(part["agents_file"]).unlink(missing_ok=True)
     return rec

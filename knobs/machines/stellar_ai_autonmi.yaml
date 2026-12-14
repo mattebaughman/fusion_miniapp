@@ -1,0 +1,6 @@
+# AUTONMI-only CUDA smoke runs with the stub model. The Nemotron overlay already
+# enables GPU placement. Keep this out of the shared LangGraph/Academy preset.
+sim:
+  device: cuda
+workers:
+  gpu_per_worker: true

@@ -73,7 +73,13 @@ def _add_counts(values, path):
 
 
 def _read_launch(folder):
-    rec = json.loads((folder / "run_record.json").read_text())
+    final = folder / "run_record.json"
+    if not final.exists() and (folder / "run_record.partial.json").is_file():
+        raise ValueError(f"{folder}: only a partial record exists, AUTONMI assembly did not finish")
+    rec = json.loads(final.read_text())
+    # Older launches published the provisional record under the final filename.
+    if rec.get("agent_layer") == "autonmi" and not rec.get("autonmi"):
+        raise ValueError(f"{folder}: partial AUTONMI record, missing the framework summary")
     if "merged_from" in rec:
         raise ValueError(f"{folder}: supply original launch records")
     if rec.get("status") not in STATUS:
@@ -389,7 +395,8 @@ def main(argv=None):
             try:
                 dest = args.out / "run_record.json"
                 existing = json.loads(dest.read_text()) if dest.exists() else {"merged_from": []}
-                if not isinstance(existing, dict) or "merged_from" not in existing or (args.out / "agents.jsonl").exists():
+                if not isinstance(existing, dict) or "merged_from" not in existing or any(
+                        (args.out / name).exists() for name in ("agents.jsonl", "run_record.partial.json")):
                     raise ValueError(f"{args.out} contains an existing source run")
                 with tempfile.NamedTemporaryFile("w", dir=args.out, delete=False) as temp:
                     try:
