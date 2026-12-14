@@ -13,7 +13,7 @@ from collect import collect
 from inputs import inventory
 from node import app_command, write_json
 from progress import last_tick
-from run import arguments, command, main, plan_run, preflight
+from run import arguments, command, finish, main, plan_run, preflight
 
 
 class ShardTest(unittest.TestCase):
@@ -127,6 +127,37 @@ class ShardTest(unittest.TestCase):
         self.assertFalse(collect(self.attempt)["complete"])
         write_json(shard / "run/run_record.json", {"status": "interrupted"})
         self.assertFalse(collect(self.attempt)["complete"])
+
+    def test_completion_requires_a_passing_merge_with_verified_rows(self):
+        args = arguments(self.args)
+        plan, _ = plan_run(args)
+        self.attempt.mkdir()
+        write_json(self.attempt / "dev-plan.json", plan)
+        for row in plan["assignments"]:
+            shard = self.attempt / "out" / row["host"] / f"shard-{row['index']}"
+            (shard / "run").mkdir(parents=True)
+            write_json(shard / "status.json", {**row, "exit_code": 0})
+            write_json(shard / "run/run_record.json", dict(status="pass", autonmi={"ok": True},
+                       counts=dict(agents=64, agents_requested=64, agents_failed=0),
+                       knobs=dict(agents=dict(first=row["first_campaign"], count=64))))
+        summary = self.attempt / "dev_summary.json"
+
+        def merge(cmd, **kwargs):
+            self.assertTrue(kwargs["check"])
+            self.assertFalse(json.loads(summary.read_text())["complete"])
+            if status is None:
+                raise subprocess.CalledProcessError(1, cmd)
+            write_json(self.attempt / "out/run_record.json", dict(status=status, results_sha256=digest))
+
+        for status, digest, ok in (("pass", "b" * 64, True), ("pass", None, False),
+                                   ("fail", "b" * 64, False), (None, None, False)):
+            with self.subTest(status=status, digest=digest), patch("subprocess.run", side_effect=merge):
+                if status is None:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        finish(args, 0, 0)
+                else:
+                    self.assertEqual(finish(args, 0, 0), 0 if ok else 1)
+                self.assertIs(json.loads(summary.read_text())["complete"], ok)
 
     def test_progress_excludes_after_stop_and_partial_scrapes(self):
         plan, _ = plan_run(arguments(self.args))

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from collect import collect
+from collect import collect, load
 from inputs import assignments, inventory
 from node import app_command, write_json
 
@@ -212,15 +212,29 @@ def main(argv=None):
     finally:
         (a.out / "ended_at").write_text(f"{time.time()}\n")
     (a.out / "launcher_exit_code").write_text(f"{rc}\n")
+    return finish(a, rc, monitor_rc)
+
+
+def finish(a, rc, monitor_rc):
     report = collect(a.out)
-    report.update(launcher_exit=rc, monitor_exit=monitor_rc, complete=not rc and report["complete"])
+    # Preserve the shard results if the native merge fails or is interrupted.
+    ready = not rc and report["complete"]
+    report.update(launcher_exit=rc, monitor_exit=monitor_rc, complete=False)
     write_json(a.out / "dev_summary.json", report)
-    if rc or not report["complete"]:
+    if not ready:
         print(f"Partial or failed attempt. See {a.out / 'dev_summary.json'}", file=sys.stderr)
         return 1
     records = [str(a.out / row["dir"] / "run") for row in report["shards"]]
     subprocess.run([str(a.venv / "bin/python"), "-m", "fusion_miniapp.merge_records", *records,
                     "--out", str(a.out / "out")], env=dict(os.environ, PYTHONPATH=str(ROOT / "src")), check=True)
+    # The merger permits archived records without agents.jsonl. Fresh runs need verified rows.
+    merged = load(a.out / "out/run_record.json")
+    report.update(merge=merged.get("status"), verified_rows=bool(merged.get("results_sha256")))
+    report["complete"] = report["merge"] == "pass" and report["verified_rows"]
+    write_json(a.out / "dev_summary.json", report)
+    if not report["complete"]:
+        print(f"Missing passing merge or campaign digest. See {a.out / 'dev_summary.json'}", file=sys.stderr)
+        return 1
     if monitor_rc:
         print(f"Progress monitor exited {monitor_rc}, check progress.log", file=sys.stderr)
     print(f"Merged {len(records)} shards in {a.out / 'out/run_record.json'}")
