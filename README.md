@@ -26,8 +26,8 @@ and the task `Simulate` keep the older word.
 
 ## Quick start on a laptop
 
-The AUTONMI layer needs the AUTONMI framework, which is not public yet (the RADICAL team can provide access),
-installed into an environment made from `requirements-autonmi.txt` (its header gives the steps; see Install).
+Install the pinned AUTONMI framework and dependencies together using the steps at the top of
+`requirements-autonmi.txt` (see Install).
 With that environment active (`source .venv-autonmi/bin/activate`), from this folder:
 
 ```sh
@@ -333,11 +333,12 @@ its first task (`sim.evaluate_placed`, `pool.on_gpu_file`) and sees one GPU of t
 i mod their count; the record's `workers_placed` is the file's count. That list is read as CUDA reads the
 variable: its entries up to the first one CUDA would not take (`-1`, or Slurm's `NoDevFiles`, which then give no
 GPU), each GPU once. That placement is configured and checked on a laptop only (faked GPUs, no Dragon), not run on
-the machine. AUTONMI (since 0.1.0) empties the GPU variables in these workers before each task, locally and under
-Dragon, since the population has no `gpus` of AUTONMI's; so a placed worker sets `CUDA_VISIBLE_DEVICES` to its GPU
-again at the start of each task (`pool.again_on_gpu`: locally through `pool.evaluate_on_gpu`). Device rule: `cuda`
-if available, else `cpu`
-(ROCm builds answer through `torch.cuda`).
+the machine. AUTONMI 0.1.0 clears worker GPU visibility before each process task. Placed workers restore
+their CUDA device, ROCr allocation and HIP selection before evaluation, including cold starts.
+For AUTONMI with `--sim real`, set `workers.gpu_per_worker: true` when using `sim.device: cuda`,
+even on a single GPU. Dragon requires the head's `CUDA_VISIBLE_DEVICES` to list the assigned GPUs.
+With placement off, `auto` runs on CPU and explicit `cuda` is rejected. The record's `device_probe`
+describes the probe process. Check `devices` for actual evaluation counts by device.
 
 ## The agent layers
 
@@ -407,13 +408,13 @@ python -m dragon -s src/fusion_miniapp/layer_autonmi.py --runtime dragon --popul
     script's `FUSION_RUNTIME=dragon`, and stopping a Dragon run by a signal.
   - **Not tested anywhere:** a real Dragon run through the launch script, by `bash` or by `sbatch`; the
     generations mode against a real model under Dragon; the scale run (20,000 campaigns) under Dragon.
-  - **Not implemented:** Dragon on more than one node (a run uses one node: AUTONMI does not place populations on
-    nodes yet); the model served through Dragon. The mini-app's calls rely on the reply cap, the Generator's JSON
+  - **Original launcher scope.** The launcher uses one Dragon node. AUTONMI 0.1.0 supports multi-node
+    population placement. Serving the model through Dragon remains separate. The mini-app's calls rely on the reply cap, the Generator's JSON
     schema, the thinking switch, the servers' token counts and their `/metrics`; a model served through Dragon
     would have to carry these, and that has not been built or tried here.
 - **Under Dragon** (`--runtime dragon`) each population is a Dragon process, its inner loops run on RHAPSODY's
-  native Dragon backend, and the store is RaDEX. A run uses one node: AUTONMI does not place populations on nodes
-  yet. Not run by this package's tests. On the machine (2026-11-25: one 8 x B200 StellarAI node, Dragon's
+  native Dragon backend, and the store is RaDEX. This single-node configuration was run by hand
+  on the machine (2026-11-25: one 8 x B200 StellarAI node, Dragon's
   single-node mode `-s`, dragonhpc 0.15.0, RHAPSODY `857e093`, RaDEX `50449a0`; run by hand with `python -m
   dragon`, not through the launch script) it ran once at each of two sizes, fixture inner loop: 100 campaigns in
   2 populations on the stub, and 2,000 campaigns (10,000 hosted agents) in 8 populations in the asynchronous mode
@@ -434,8 +435,8 @@ python -m dragon -s src/fusion_miniapp/layer_autonmi.py --runtime dragon --popul
     `DRAGON_PATCH_TORCH` set (any value but empty), one more warning: Dragon then imports torch in every process it
     starts, before a worker places itself (read in Dragon 0.15.0's source; whether that starts CUDA is not shown;
     not run). Keep it unset for the first placement run. Without the knob, `--runtime dragon --sim real` is
-    refused before anything starts when `CUDA_VISIBLE_DEVICES` names more than one GPU. Both refusals give way to
-    `FUSION_DRAGON_REAL_UNPLACED=1`. Without the knob and with no GPU named, a warning.
+    refused before anything starts when `CUDA_VISIBLE_DEVICES` names more than one GPU. For CPU work,
+    `FUSION_DRAGON_REAL_UNPLACED=1` bypasses this last guard. It cannot override explicit CUDA placement.
   - Each population hands the head what the head cannot see from its own process, by files in the run folder
     that are removed once the record is written: at its end its event loop's lag (`speed.loop_lag`), its peak
     memory (`peak_rss_mb.agent_process_max`, `agent_processes_sum`) and its gc thresholds
@@ -445,9 +446,10 @@ python -m dragon -s src/fusion_miniapp/layer_autonmi.py --runtime dragon --popul
     line shows only `decoding_at_servers`.
   - Under Dragon the layer writes its head process's PID to `<out>/head.pid`, for the launch script's
     `FUSION_RUNTIME=dragon` ("The StellarAI run path").
-- **What `--runtime dragon` needs** beyond `requirements-autonmi.txt` (as run on StellarAI, 2026-11-25):
-  - RHAPSODY 0.8.0 (the pinned release) with its `dragon` extra: `dragonhpc[requests]==0.15.0`, `flask`,
-    `gunicorn` (whether flask and gunicorn are needed was not checked). A venv made over another environment can
+- **What `--runtime dragon` needs** beyond `requirements-autonmi.txt`. The November 25 StellarAI Dragon runs
+  used RHAPSODY `857e093`. The install target for AUTONMI 0.1.0 is RHAPSODY 0.8.0.
+  - Install RHAPSODY with its `dragon` extra (`dragonhpc[requests]==0.15.0`, `flask`,
+    `gunicorn`). Whether flask and gunicorn are needed was not checked. A venv made over another environment can
     keep another RHAPSODY instead: check `pip freeze`.
   - RaDEX's Python client, built from source against that Dragon (github.com/radical-cybertools/radex; commit
     `50449a0` ran; nothing pins one). Without it the run stops at `open_store`: "RadexStore needs RaDEX's Python
@@ -510,8 +512,8 @@ uv pip install --python .venv/bin/python -e ".[stack,academy,dev]"
 - **The AUTONMI layer's environment** (the other two layers run in it too): the steps at the top of
   `requirements-autonmi.txt`: a workflow-mini-apps checkout at `e7ab056` beside this one, then
   `uv venv --python 3.12 .venv-autonmi` and one `uv pip install`, which also installs the AUTONMI framework at
-  v0.1.0 by its commit (`88f964a4dc46ca730253b5a2f34d515ca98765a3`, `layer_autonmi.AUTONMI_COMMIT`; the repository
-  is private, so it needs access), or from a clone of it checked out there.
+  v0.1.0 by its commit (`88f964a4dc46ca730253b5a2f34d515ca98765a3`, `layer_autonmi.AUTONMI_COMMIT`)
+  or from a clone checked out there.
 - torch is not pinned: on a GPU machine install the CUDA or ROCm build first (each of the three single-GPU batch
   files in `launch/` names one; the StellarAI run path uses the one `launch/stellar_ai.sbatch` names).
 

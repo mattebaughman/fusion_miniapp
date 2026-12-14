@@ -294,13 +294,13 @@ def evaluate(candidate: dict | None = None, knobs: dict | None = None, agent_id:
         return fil._json_value(record)                          # NaN -> None, numpy -> Python
 
 
-def evaluate_placed(*, gpu_counter: str, gpus: list[str], **kwargs) -> dict:
+def evaluate_placed(*, gpu_counter: str, gpus: list[str], amd_masks=None, **kwargs) -> dict:
     """evaluate in a worker that is placed from inside its task (the AUTONMI layer's workers.gpu_per_worker under
     Dragon, whose pool workers start without an initializer of this package): this worker's GPU first
     (pool.on_gpu_file, once per process, before evaluate's first call imports torch), then evaluate(**kwargs)."""
     from .pool import on_gpu_file
 
-    on_gpu_file(gpu_counter, gpus)
+    on_gpu_file(gpu_counter, gpus, amd_masks)
     return evaluate(**kwargs)
 
 

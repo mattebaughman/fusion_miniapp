@@ -10,7 +10,7 @@ agents:
 
 llm:
   mode: openai                # never the stub: the launch script also passes --llm openai
-  model: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4   # the servers' --served-model-name (RASCAL_MODEL_NAME)
+  model: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4   # the servers' --served-model-name (AUTONMI_MODEL_NAME)
   send_thinking_budget: false # thinking off: no thinking_token_budget (it also needs a reasoning parser)
   timeout_s: 86400            # no per-call time limit in practice: StellarAI's longest job is 24 h
   max_in_flight: 1000000      # the client's admission caps out of reach: vLLM's --max-num-seqs is the only cap

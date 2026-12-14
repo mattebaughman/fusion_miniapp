@@ -1,9 +1,8 @@
 # The AUTONMI layer's environment (layer_autonmi.py): AUTONMI v0.1.0's pins, from its requirements.txt. The
 # LangGraph and Academy layers run in it too: their tests pass on this Flowgentic.
 #
-# The AUTONMI framework (the package `autonmi`) is installed separately, into the same environment: it is not
-# public yet, and the RADICAL team can provide access. This layer is tested on its release v0.1.0, commit
-# 88f964a4dc46ca730253b5a2f34d515ca98765a3: layer_autonmi.AUTONMI_COMMIT, which each run checks against the
+# Install the AUTONMI framework (the package `autonmi`) into the same environment. The tested release is v0.1.0,
+# commit 88f964a4dc46ca730253b5a2f34d515ca98765a3: layer_autonmi.AUTONMI_COMMIT, which each run checks against the
 # commit it imported (a warning on stderr when they differ; the run record's autonmi.framework_commit). From
 # this folder:
 #   git clone https://github.com/radical-cybertools/workflow-mini-apps ../workflow-mini-apps

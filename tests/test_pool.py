@@ -286,6 +286,74 @@ def test_a_placed_worker_sees_its_gpu_again_in_each_task(tmp_path, monkeypatch):
     assert pool.PLACED == (1, "1") and counter.read_text() == "2"   # placed once
 
 
+@pytest.mark.parametrize("runtime", ["local", "dragon", "unplaced"])
+@pytest.mark.parametrize("allocation,rocr,hip,expected", [
+    ("4,6", "4,6", None, ["6", "4,6", "1"]),
+    ("6", "4,6", None, ["6", "4,6", "1"]),
+    ("6,4", "4,6", None, ["4", "4,6", "0"]),
+    ("6", None, None, ["6", None, None]),
+    ("6", "", "", ["6", "", ""]),
+    ("4,6", "4,6", "1,0", ["6", "4,6", "0"]),
+])
+def test_release_masks_in_worker_and_child(tmp_path, monkeypatch, runtime, allocation, rocr, hip, expected):
+    """Run two real AUTONMI task wrappers. The simulated allocations require no accelerator."""
+    import json
+    import subprocess
+    import sys
+    from dataclasses import dataclass
+
+    pools = pytest.importorskip("autonmi.pools")
+    from fusion_miniapp import pool, sim
+
+    @dataclass
+    class Task:
+        fn: object
+
+    names = ("CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES")
+    for name, value in zip(names, (allocation, rocr, hip)):
+        # Track even absent keys so pytest restores them after the wrapper sets them.
+        monkeypatch.setenv(name, value or "")
+        if value is None:
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(pool, "PLACED", None)
+    monkeypatch.setattr(pool, "_placed_amd", (None, None))
+
+    def read():
+        code = "import json,os,sys; print(json.dumps([os.getenv(k) for k in sys.argv[1:]]))"
+        child = json.loads(subprocess.check_output([sys.executable, "-c", code, *names]))
+        return [os.getenv(k) for k in names], child
+
+    monkeypatch.setattr(sim, "evaluate", read)
+    gpus, kwargs = allocation.split(","), {}
+    if runtime == "local":
+        pool.on_gpu(mp.get_context("spawn").Value("i", 1), gpus)
+        fn = pool.evaluate_on_gpu
+    elif runtime == "dragon":
+        counter = tmp_path / "counter"
+        counter.write_text("1")
+        kwargs = dict(gpu_counter=str(counter), gpus=gpus, amd_masks=pool.amd_masks())
+        fn = sim.evaluate_placed
+    else:
+        fn, expected = sim.evaluate, ["", "", ""]
+    wrapped = pools._hidden(Task(fn)).fn
+    for _ in range(2):
+        assert wrapped(**kwargs) == (expected, expected)
+
+
+def test_local_probe_numbers_are_logical_when_only_rocr_is_set(monkeypatch):
+    from fusion_miniapp import pool
+
+    monkeypatch.setattr(pool, "PLACED", None)
+    monkeypatch.setattr(pool, "_placed_amd", (None, None))
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "1,0")
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES")
+    pool.on_gpu(mp.get_context("spawn").Value("i", 1), ["0", "1"])
+    assert pool.amd_masks() == ("1,0", "1")
+
+
 def test_no_worker_is_placed_at_default_knobs_or_without_a_gpu(monkeypatch):
     """workers.gpu_per_worker off (the default), or on where the device probe saw no GPU (this laptop, the fixture):
     no GPU list, so sim_pool's workers get run.py's initializer alone and set no device. On, with GPUs:

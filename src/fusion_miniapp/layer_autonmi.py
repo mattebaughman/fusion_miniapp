@@ -722,7 +722,7 @@ class Fusion:
         self.live: Counter = Counter()   # agents started and ended in this process (LiveLine)
         self.context: int | None = None   # the model servers' context (max_model_len), for the prompt-length check
         self.transport = transport_settings(None)   # what the transports send with every call (record.extras)
-        # workers.gpu_per_worker under Dragon: {"gpu_counter", "gpus"} for sim.evaluate_placed (miniapp_workflow)
+        # Dragon sends the counter path, GPU list and allocation masks to sim.evaluate_placed.
         self.placement: dict | None = None
         self.placed_locally = False   # workers.gpu_per_worker locally: pool.evaluate_on_gpu (miniapp_workflow)
         self.head_pid = os.getpid()   # a population whose build runs in another process (under Dragon) hands its
@@ -2175,24 +2175,15 @@ def agents_live(knobs: dict) -> int | None:
 
 
 def dragon_real_guard(a: argparse.Namespace, knobs: dict) -> None:
-    """--runtime dragon with --sim real (main, before anything starts). Without workers.gpu_per_worker no inner-loop
-    worker is placed on a GPU there: each sees every GPU of the launch, as when every campaign of such a run failed
-    on GPU errors (StellarAI, 2026-11-25). So with more than one GPU in CUDA_VISIBLE_DEVICES it is refused, unless
-    FUSION_DRAGON_REAL_UNPLACED=1, and with none a warning is printed. With the knob, one warning: the workers
-    are then placed from inside their tasks (sim.evaluate_placed), which has not run on GPUs; with sim.device cuda
-    and no GPU in CUDA_VISIBLE_DEVICES no worker would be placed, so that is refused too (the same override). With
-    the knob and DRAGON_PATCH_TORCH set (any value but empty), one more warning: Dragon then imports torch in every
-    process it starts (read in Dragon 0.15.0's source, not run), before a worker places itself; whether that
-    already starts CUDA is not shown."""
+    """Keep the Dragon multi-GPU guard. Its override cannot give an unplaced task a GPU."""
     if a.runtime != "dragon" or a.sim != "real":
         return
     seen, unplaced = visible_gpus(), os.environ.get("FUSION_DRAGON_REAL_UNPLACED") == "1"
     if knobs["workers"]["gpu_per_worker"]:
-        if knobs["sim"]["device"] == "cuda" and not seen and not unplaced:
+        if knobs["sim"]["device"] == "cuda" and not seen:
             raise knob_files.KnobError(
                 "--runtime dragon with --sim real, sim.device cuda and workers.gpu_per_worker: CUDA_VISIBLE_DEVICES "
-                "names no GPU, so no inner-loop worker would be placed. Set it to the GPUs the workers may use, use "
-                "--runtime local, or set FUSION_DRAGON_REAL_UNPLACED=1")
+                "names no GPU. Set it to the allocated GPUs or use --runtime local with a visible GPU.")
         if os.environ.get("DRAGON_PATCH_TORCH"):
             print("[fusion/autonmi] warning: DRAGON_PATCH_TORCH is set, so Dragon imports torch in every process it "
                   "starts, before an inner-loop worker places itself on its GPU; keep it unset for the placement",
@@ -2208,7 +2199,7 @@ def dragon_real_guard(a: argparse.Namespace, knobs: dict) -> None:
         raise knob_files.KnobError(
             f"--runtime dragon with --sim real: workers.gpu_per_worker is off, so the inner-loop workers are not "
             f"placed on GPUs under Dragon, and CUDA_VISIBLE_DEVICES names {len(seen)}. Turn workers.gpu_per_worker "
-            "on, expose one GPU, use --runtime local, or set FUSION_DRAGON_REAL_UNPLACED=1")
+            "on for GPU work or set FUSION_DRAGON_REAL_UNPLACED=1 for CPU work")
     if not seen:
         print("[fusion/autonmi] warning: --runtime dragon with --sim real places no worker on a GPU "
               "(workers.gpu_per_worker is off)", file=sys.stderr, flush=True)
@@ -2288,7 +2279,10 @@ async def miniapp_workflow(a, knobs: dict, flow, out: Path, app, work_root: str 
     definition.transport = transport_settings(model)   # record.extras: the request settings sent
     gpus = importlib.import_module(MODULE)._GPUS   # workers.gpu_per_worker (inner_loop_gpus)
     if a.runtime == "dragon" and gpus:   # RHAPSODY starts the workers: each places itself in its first task
-        definition.placement = {"gpu_counter": str(out / GPU_COUNTER_FILE), "gpus": list(gpus)}
+        from fusion_miniapp.pool import amd_masks
+
+        definition.placement = {"gpu_counter": str(out / GPU_COUNTER_FILE), "gpus": list(gpus),
+                                "amd_masks": amd_masks()}
     definition.placed_locally = a.runtime == "local" and a.sim == "real" and bool(gpus)   # sim_pool's (on_gpu)
     # locally, the populations' simulations run on run.py's pools; under Dragon, on RHAPSODY's native backend
     executor = f"{MODULE}:{'sim_pool' if a.sim == 'real' else 'fixture_pool'}" if a.runtime == "local" else None
@@ -2877,6 +2871,10 @@ def main(argv=None) -> int:
         raise SystemExit("--llm openai needs --endpoints-file: the model job's servers")
     explicit_workers = a.workers is not None
     a.populations, a.workers = layout(knobs, a.sim, a.populations, a.workers, launches=a.slice[1])
+    needs_gpu = a.sim == "real" and knobs["sim"]["device"] == "cuda"
+    if needs_gpu and not knobs["workers"]["gpu_per_worker"]:
+        raise knob_files.KnobError("--sim real with sim.device cuda requires workers.gpu_per_worker: true "
+                                   "even on one GPU. AUTONMI hides GPUs from unplaced workers.")
     dragon_real_guard(a, knobs)   # the real inner loop under Dragon, before anything starts
     agents_live(knobs)   # refuses a cap that could leave agents waiting for good, before anything starts
     pin = autonmi_pin()   # before the run, so that its warning comes first
@@ -2910,13 +2908,15 @@ def main(argv=None) -> int:
         device = probe(a)   # first: a broken torch or device stops the run before any campaign starts
         importlib.import_module(MODULE)._GPUS[:] = inner_loop_gpus(   # sim_pool's (gpu_per_worker); under Dragon
             knobs, device, dragon=a.runtime == "dragon" and a.sim == "real")   # the head's CUDA_VISIBLE_DEVICES
+        if needs_gpu and not importlib.import_module(MODULE)._GPUS:
+            raise knob_files.KnobError("sim.device cuda requires a visible GPU for worker placement")
         if gpu_offset(a) and importlib.import_module(MODULE)._GPUS:
             # --slice: sim_pool numbers this launch's workers after those of the launches before it
             importlib.import_module(MODULE)._GPU_COUNTER = mp.get_context("spawn").Value("i", gpu_offset(a))
         rc, interrupted, loop_lag = asyncio.run(run_until_signalled(a, knobs, out, work_root, live))
     except KeyboardInterrupt:   # SIGTERM or Ctrl-C before the event loop took the signals over
         interrupted = True
-    except ModelServiceError as exc:   # before any campaign: the reason alone
+    except (ModelServiceError, knob_files.KnobError) as exc:   # before any campaign: the reason alone
         print(f"[fusion/autonmi] run refused: {exc}", file=sys.stderr, flush=True)
         crashed = True
     except Exception:           # recorded as a failed run, with what finished

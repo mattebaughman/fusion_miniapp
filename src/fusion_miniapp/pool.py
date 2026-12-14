@@ -20,6 +20,33 @@ from concurrent.futures import Future, InvalidStateError, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 
 PLACED: tuple[int, str] | None = None   # in a worker that on_gpu placed: its number and its GPU
+_AMD_MASKS = ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES")
+_placed_amd = (None, None)
+
+
+def amd_masks() -> tuple[str | None, str | None]:
+    """Capture the allocation before AUTONMI clears the worker's environment."""
+    return tuple(os.environ.get(name) for name in _AMD_MASKS)
+
+
+def _place(i, gpus, masks, *, explicit_cuda):
+    global PLACED, _placed_amd
+    slot = i % len(gpus)
+    PLACED = (i, gpus[slot])
+    rocr, hip = masks
+    # HIP numbers devices within ROCr's list. Respect an explicit HIP subset, including
+    # an empty one. For matching Slurm masks 4,6 the second worker needs HIP 1, not 6.
+    if hip is not None:
+        entries = [v.strip() for v in hip.split(",") if v.strip()]
+        hip = entries[slot] if slot < len(entries) else ""
+    elif rocr is not None:
+        devices = [v.strip() for v in rocr.split(",") if v.strip()]
+        # CUDA may select a subset or reorder the physical allocation. When only
+        # ROCr was set, the local probe supplies logical device numbers instead.
+        if explicit_cuda and devices and all(gpu in devices for gpu in gpus):
+            slot = devices.index(PLACED[1])
+        hip = str(slot) if slot < len(devices) else ""
+    _placed_amd = (rocr, hip)
 
 
 def on_gpu(counter, gpus: list[str], init=None) -> None:
@@ -27,23 +54,21 @@ def on_gpu(counter, gpus: list[str], init=None) -> None:
     every pool placing its workers shares), and sees GPU gpus[i % len(gpus)] alone (CUDA_VISIBLE_DEVICES, set
     before this process starts CUDA; its cold-start children inherit it); then `init` (the pool's own
     initializer)."""
-    global PLACED
     with counter.get_lock():
         i = counter.value
         counter.value += 1
-    PLACED = (i, gpus[i % len(gpus)])
-    os.environ["CUDA_VISIBLE_DEVICES"] = PLACED[1]
+    _place(i, gpus, amd_masks(), explicit_cuda=bool(os.getenv("CUDA_VISIBLE_DEVICES")))
+    again_on_gpu()
     if init is not None:
         init()
 
 
-def on_gpu_file(counter_file: str, gpus: list[str]) -> tuple[int, str]:
+def on_gpu_file(counter_file: str, gpus: list[str], masks=None) -> tuple[int, str]:
     """on_gpu from inside a task, for pool workers that no initializer of this package starts (RHAPSODY's Dragon
     workers, through sim.evaluate_placed): once per worker process, before it starts CUDA, this worker takes the
     next number i from `counter_file` (a count in a file, under a lock, which every population's workers share)
     and sees GPU gpus[i % len(gpus)] alone (CUDA_VISIBLE_DEVICES). Later calls in the process return the same,
     and set CUDA_VISIBLE_DEVICES to it again (again_on_gpu)."""
-    global PLACED
     if PLACED is None:
         fd = os.open(counter_file, os.O_RDWR | os.O_CREAT, 0o600)
         try:
@@ -54,18 +79,23 @@ def on_gpu_file(counter_file: str, gpus: list[str]) -> tuple[int, str]:
             os.write(fd, str(i + 1).encode())
         finally:
             os.close(fd)
-        PLACED = (i, gpus[i % len(gpus)])
+        _place(i, gpus, amd_masks() if masks is None else masks, explicit_cuda=True)
     again_on_gpu()
     return PLACED
 
 
 def again_on_gpu() -> None:
-    """In a worker that on_gpu or on_gpu_file placed, set CUDA_VISIBLE_DEVICES to its GPU again, at the start of
+    """In a worker that on_gpu or on_gpu_file placed, restore its CUDA and AMD masks at the start of
     each task. AUTONMI (since 0.1.0) empties the GPU variables in the worker before each task of a population that
     has no `gpus` of AUTONMI's and runs its simulations in processes of their own, so that they stay off the GPUs;
     this package places those workers itself (workers.gpu_per_worker). Nothing in a worker not placed."""
     if PLACED is not None:
         os.environ["CUDA_VISIBLE_DEVICES"] = PLACED[1]
+        for name, value in zip(_AMD_MASKS, _placed_amd):
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def evaluate_on_gpu(**kwargs) -> dict:

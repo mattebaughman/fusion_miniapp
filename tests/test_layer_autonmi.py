@@ -485,14 +485,26 @@ def dragon_args(tmp_path, *extra) -> list[str]:
             "--out", str(tmp_path / "run"), *extra]
 
 
+@pytest.mark.parametrize("runtime", ["local", "dragon"])
+@pytest.mark.parametrize("mask", ["", "6", "4,6"])
+def test_explicit_cuda_requires_placement_before_launch(tmp_path, monkeypatch, runtime, mask):
+    from fusion_miniapp import layer_autonmi as L
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    monkeypatch.setenv("FUSION_DRAGON_REAL_UNPLACED", "1")
+    cfg = knob_file(tmp_path, {"sim": {"device": "cuda"}})
+    with pytest.raises(knob_files.KnobError, match="workers.gpu_per_worker"):
+        L.main(dragon_args(tmp_path, "--runtime", runtime, "--sim", "real", "--knobs", cfg))
+    assert not (tmp_path / "run").exists()
+
+
 def test_the_real_inner_loop_under_dragon_is_refused_unplaced_on_several_gpus(tmp_path, monkeypatch, capsys):
     """--runtime dragon with --sim real and workers.gpu_per_worker off (the smoke preset's), with
-    CUDA_VISIBLE_DEVICES naming 2 GPUs: every inner-loop worker would see both, as when every campaign of such a run
-    failed on GPU errors on StellarAI (2026-11-25). main() refuses it (KnobError naming dragon) before anything
+    CUDA_VISIBLE_DEVICES naming 2 GPUs: main() keeps the multi-GPU guard (KnobError naming dragon) before anything
     starts: no --out folder, no Dragon import. One GPU, or FUSION_DRAGON_REAL_UNPLACED=1, passes the guard; none
     passes with a warning. With the knob on, one warning that the placement has not run on GPUs, and one more with
     DRAGON_PATCH_TORCH set (Dragon's torch import in every process); with sim.device cuda and no GPU named, refused
-    unless overridden. The fixture and the local runtime pass without a word."""
+    even with the override. The fixture and the local runtime pass without a word."""
     from fusion_miniapp import layer_autonmi as L
 
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
@@ -527,10 +539,11 @@ def test_the_real_inner_loop_under_dragon_is_refused_unplaced_on_several_gpus(tm
     monkeypatch.delenv("DRAGON_PATCH_TORCH")
     assert "CUDA_VISIBLE_DEVICES names none, so no worker is placed" in warned(on, CUDA_VISIBLE_DEVICES=None)
     cuda = {**on, "sim": {**on["sim"], "device": "cuda"}}   # as the StellarAI knob file has it
-    for mask in (None, ""):   # no GPU named: no worker would be placed, so refused; the override lets it run
+    for mask in (None, ""):
         with pytest.raises(knob_files.KnobError, match="CUDA_VISIBLE_DEVICES names no GPU"):
             warned(cuda, CUDA_VISIBLE_DEVICES=mask)
-        assert "no worker is placed" in warned(cuda, FUSION_DRAGON_REAL_UNPLACED="1")
+        with pytest.raises(knob_files.KnobError, match="CUDA_VISIBLE_DEVICES names no GPU"):
+            warned(cuda, FUSION_DRAGON_REAL_UNPLACED="1")
         monkeypatch.delenv("FUSION_DRAGON_REAL_UNPLACED")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
     for argv in (dragon_args(tmp_path, "--sim", "fixture"),
@@ -596,13 +609,16 @@ def test_under_dragon_the_gpu_list_reaches_every_inner_loop_task(tmp_path, monke
         raise Stop
     monkeypatch.setattr(L, "Campaign", campaign)
     monkeypatch.setattr(L, "_GPUS", ["4", "5"])
+    monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "4,5")
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
     a = L.parse(dragon_args(tmp_path, "--sim", "real"))
     knobs = L.load_knobs(a)
     a.populations, a.workers = 1, 1
     with pytest.raises(Stop):
         asyncio.run(L.miniapp_workflow(a, knobs, None, tmp_path, None, None, L.LiveLine(local=False, out=tmp_path)))
     definition = seen["definition"]
-    assert definition.placement == {"gpu_counter": str(tmp_path / L.GPU_COUNTER_FILE), "gpus": ["4", "5"]}
+    assert definition.placement == {"gpu_counter": str(tmp_path / L.GPU_COUNTER_FILE), "gpus": ["4", "5"],
+                                    "amd_masks": ("4,5", None)}
     assert not definition.placed_locally
     assert seen["config"].runtime == "dragon" and seen["config"].population.executor is None
     ids = [f"a0/{n}" for n in L.agent_names(knobs)]
@@ -611,6 +627,7 @@ def test_under_dragon_the_gpu_list_reaches_every_inner_loop_task(tmp_path, monke
     task = placed.evaluate.prepare("a0/monitor0", "c0", {"params": {}, "candidate_idx": 0, "generation": 0, "seed": 0})
     counter = str(tmp_path / L.GPU_COUNTER_FILE)
     assert (task["gpu_counter"], task["gpus"], task["agent_id"]) == (counter, ["4", "5"], "a0")
+    assert task["amd_masks"] == ("4,5", None)
     for which in ("real", "fixture"):
         pop = SimpleNamespace(index=1, agent_ids=ids, state={}, store=None)
         plain = L.Script(L.Fusion(knobs, which, tmp_path), pop)
