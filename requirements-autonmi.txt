@@ -1,26 +1,29 @@
-# The AUTONMI layer's environment (layer_autonmi.py), until its parts are released. The LangGraph and
-# Academy layers run in it too: their tests pass on this Flowgentic.
+# The AUTONMI layer's environment (layer_autonmi.py): AUTONMI v0.1.0's pins, from its requirements.txt. The
+# LangGraph and Academy layers run in it too: their tests pass on this Flowgentic.
 #
-# The AUTONMI framework (the package `autonmi`) is installed separately, into the same environment: it
-# is not public yet, and the RADICAL team can provide access. This layer is tested on its commit
-# e20861a8cf5d996c4b1fb332f57d7758bfeb4c75 (origin/MTU-188-framework): layer_autonmi.AUTONMI_COMMIT, which
-# each run checks against the commit it imported (a warning on stderr when they differ; the run record's
-# autonmi.framework_commit). The rest, from this folder:
+# The AUTONMI framework (the package `autonmi`) is installed separately, into the same environment: it is not
+# public yet, and the RADICAL team can provide access. This layer is tested on its release v0.1.0, commit
+# 88f964a4dc46ca730253b5a2f34d515ca98765a3: layer_autonmi.AUTONMI_COMMIT, which each run checks against the
+# commit it imported (a warning on stderr when they differ; the run record's autonmi.framework_commit). From
+# this folder:
 #   git clone https://github.com/radical-cybertools/workflow-mini-apps ../workflow-mini-apps
-#   git -C ../workflow-mini-apps checkout d8056266d23b112b96b91ff42c48622f0b45f6ad
+#   git -C ../workflow-mini-apps checkout e7ab056f46a94646d14813e95a96f8a01a280a62
 #   uv venv --python 3.12 .venv-autonmi
-#   uv pip install --python .venv-autonmi/bin/python -r requirements-autonmi.txt -e ../workflow-mini-apps -e .
+#   uv pip install --python .venv-autonmi/bin/python -r requirements-autonmi.txt -e ../workflow-mini-apps -e . \
+#       "autonmi @ git+https://github.com/radical-collaboration/autonmi@88f964a4dc46ca730253b5a2f34d515ca98765a3"
+# (or, from a clone of AUTONMI checked out at that commit, `-e /path/to/autonmi` in place of the last line).
 # torch: as for the other layers (the CUDA or ROCm build first on a GPU machine).
 
-# Flowgentic 0.6.0, from its release tag (not on PyPI)
-flowgentic[langgraph,agents,asyncflow] @ git+https://github.com/stride-research/flowgentic@v0.6.0
-# the commits the AUTONMI framework runs on; RHAPSODY at the head of its native Dragon backend's PR
-# (radical-cybertools/rhapsody#121), which lets a population's process exit before shutdown
+# Flowgentic 0.7.0, its release's wheel (not on PyPI). Its `agents` and `asyncflow` extras are left out, as
+# AUTONMI leaves them out: they cap RHAPSODY and AsyncFlow below the 0.8 this layer runs on.
+flowgentic[langgraph,mcp] @ https://github.com/stride-research/flowgentic/releases/download/v0.7.0/flowgentic-0.7.0-py3-none-any.whl#sha256=4dfb57939b3e7cd3b8a700a90c2aa645a584034880b9c62f755810ed351a5aea
 mcp==2.3.0
 mcp-types==2.3.0
-rhapsody-py[telemetry] @ git+https://github.com/radical-cybertools/rhapsody@857e093b8d31f970fdf3bf915efe23481f951655
+# RHAPSODY 0.8.0: its native Dragon backend, with hosts= to keep a population's workers on its node
+rhapsody-py[telemetry]==0.8.0
 # --runtime dragon needs more than this file (Dragon, RaDEX's client): README, "What --runtime dragon needs"
-radical.asyncflow @ git+https://github.com/radical-cybertools/radical.asyncflow@3f18cc86596aaafa6a7efff20b7fefb8e11e9fc9
+# AsyncFlow 0.8.0 is not released yet: the head of its release/v0.8.0 (dc72a8b), which declares 0.8.0
+radical.asyncflow @ git+https://github.com/radical-cybertools/radical.asyncflow@dc72a8b6139c2cb48c2ee7d89488712ffa874f7e
 opentelemetry-sdk>=1.30
 cloudpickle>=3
 # the other two layers, and the tests

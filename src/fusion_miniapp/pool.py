@@ -41,7 +41,8 @@ def on_gpu_file(counter_file: str, gpus: list[str]) -> tuple[int, str]:
     """on_gpu from inside a task, for pool workers that no initializer of this package starts (RHAPSODY's Dragon
     workers, through sim.evaluate_placed): once per worker process, before it starts CUDA, this worker takes the
     next number i from `counter_file` (a count in a file, under a lock, which every population's workers share)
-    and sees GPU gpus[i % len(gpus)] alone (CUDA_VISIBLE_DEVICES). Later calls in the process return the same."""
+    and sees GPU gpus[i % len(gpus)] alone (CUDA_VISIBLE_DEVICES). Later calls in the process return the same,
+    and set CUDA_VISIBLE_DEVICES to it again (again_on_gpu)."""
     global PLACED
     if PLACED is None:
         fd = os.open(counter_file, os.O_RDWR | os.O_CREAT, 0o600)
@@ -54,8 +55,27 @@ def on_gpu_file(counter_file: str, gpus: list[str]) -> tuple[int, str]:
         finally:
             os.close(fd)
         PLACED = (i, gpus[i % len(gpus)])
-        os.environ["CUDA_VISIBLE_DEVICES"] = PLACED[1]
+    again_on_gpu()
     return PLACED
+
+
+def again_on_gpu() -> None:
+    """In a worker that on_gpu or on_gpu_file placed, set CUDA_VISIBLE_DEVICES to its GPU again, at the start of
+    each task. AUTONMI (since 0.1.0) empties the GPU variables in the worker before each task of a population that
+    has no `gpus` of AUTONMI's and runs its simulations in processes of their own, so that they stay off the GPUs;
+    this package places those workers itself (workers.gpu_per_worker). Nothing in a worker not placed."""
+    if PLACED is not None:
+        os.environ["CUDA_VISIBLE_DEVICES"] = PLACED[1]
+
+
+def evaluate_on_gpu(**kwargs) -> dict:
+    """sim.evaluate in a worker that on_gpu placed (the AUTONMI layer's workers.gpu_per_worker, locally): its GPU
+    again first (again_on_gpu), before evaluate's first call starts CUDA and before a cold start's child inherits
+    the variable, then evaluate(**kwargs)."""
+    from .sim import evaluate
+
+    again_on_gpu()
+    return evaluate(**kwargs)
 
 
 def _safe_set_result(fut: Future, value) -> None:

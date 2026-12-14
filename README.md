@@ -333,7 +333,10 @@ its first task (`sim.evaluate_placed`, `pool.on_gpu_file`) and sees one GPU of t
 i mod their count; the record's `workers_placed` is the file's count. That list is read as CUDA reads the
 variable: its entries up to the first one CUDA would not take (`-1`, or Slurm's `NoDevFiles`, which then give no
 GPU), each GPU once. That placement is configured and checked on a laptop only (faked GPUs, no Dragon), not run on
-the machine. Device rule: `cuda` if available, else `cpu`
+the machine. AUTONMI (since 0.1.0) empties the GPU variables in these workers before each task, locally and under
+Dragon, since the population has no `gpus` of AUTONMI's; so a placed worker sets `CUDA_VISIBLE_DEVICES` to its GPU
+again at the start of each task (`pool.again_on_gpu`: locally through `pool.evaluate_on_gpu`). Device rule: `cuda`
+if available, else `cpu`
 (ROCm builds answer through `torch.cuda`).
 
 ## The agent layers
@@ -443,9 +446,9 @@ python -m dragon -s src/fusion_miniapp/layer_autonmi.py --runtime dragon --popul
   - Under Dragon the layer writes its head process's PID to `<out>/head.pid`, for the launch script's
     `FUSION_RUNTIME=dragon` ("The StellarAI run path").
 - **What `--runtime dragon` needs** beyond `requirements-autonmi.txt` (as run on StellarAI, 2026-11-25):
-  - RHAPSODY at the pinned commit `857e093` with its `dragon` extra: `dragonhpc[requests]==0.15.0`, `flask`,
+  - RHAPSODY 0.8.0 (the pinned release) with its `dragon` extra: `dragonhpc[requests]==0.15.0`, `flask`,
     `gunicorn` (whether flask and gunicorn are needed was not checked). A venv made over another environment can
-    keep RHAPSODY's release instead: check `pip freeze`.
+    keep another RHAPSODY instead: check `pip freeze`.
   - RaDEX's Python client, built from source against that Dragon (github.com/radical-cybertools/radex; commit
     `50449a0` ran; nothing pins one). Without it the run stops at `open_store`: "RadexStore needs RaDEX's Python
     client". The client links to RaDEX's install folder, which must stay.
@@ -468,9 +471,10 @@ python -m dragon -s src/fusion_miniapp/layer_autonmi.py --runtime dragon --popul
   the counts other than the servers' are the sums of what the populations write once a second (`-` until one
   has written).
 - **Its environment.** The AUTONMI framework (the package `autonmi`) installed separately, and
-  `requirements-autonmi.txt` for the rest (Flowgentic 0.6.0 and the commits the framework runs on). The layer is
-  tested on the framework's commit `layer_autonmi.AUTONMI_COMMIT` (`e20861a`); each run records the commit it
-  imported in `autonmi.framework_commit` and warns once on stderr when it is another one.
+  `requirements-autonmi.txt` for the rest (AUTONMI v0.1.0's pins: Flowgentic 0.7.0, RHAPSODY 0.8.0, AsyncFlow
+  `dc72a8b` and workflow-mini-apps `e7ab056`). The layer is tested on AUTONMI v0.1.0, commit
+  `layer_autonmi.AUTONMI_COMMIT` (`88f964a`); each run records the commit it imported in
+  `autonmi.framework_commit` and warns once on stderr when it is another one.
 
 ### LangGraph and Academy (`fusion_miniapp.run`)
 
@@ -504,8 +508,10 @@ uv pip install --python .venv/bin/python -e ".[stack,academy,dev]"
 - `stack` is FlowGentic with LangGraph and RHAPSODY (FlowGentic from GitHub at a pinned commit, as it is not on
   PyPI); `academy` is academy-py. `ENVIRONMENT.md` lists the exact laptop set.
 - **The AUTONMI layer's environment** (the other two layers run in it too): the steps at the top of
-  `requirements-autonmi.txt` (a workflow-mini-apps checkout beside this one, then
-  `uv venv --python 3.12 .venv-autonmi` and one `uv pip install`), and the AUTONMI framework installed into it.
+  `requirements-autonmi.txt`: a workflow-mini-apps checkout at `e7ab056` beside this one, then
+  `uv venv --python 3.12 .venv-autonmi` and one `uv pip install`, which also installs the AUTONMI framework at
+  v0.1.0 by its commit (`88f964a4dc46ca730253b5a2f34d515ca98765a3`, `layer_autonmi.AUTONMI_COMMIT`; the repository
+  is private, so it needs access), or from a clone of it checked out there.
 - torch is not pinned: on a GPU machine install the CUDA or ROCm build first (each of the three single-GPU batch
   files in `launch/` names one; the StellarAI run path uses the one `launch/stellar_ai.sbatch` names).
 
@@ -751,7 +757,7 @@ servers on another node, two runs sharing one server.
     StellarAI launch script writes), exactly the files it names (one path or glob per line, relative to that
     folder; for several model jobs `model-<k>/vllm-*.log` and so on), at those paths; else every plain file of the
     folder. Logs (`.log`, `.out`, `.err`) as their first 500 lines. And `environment.txt`, this process's variables
-    of the prefixes `RASCAL_`, `SLURM_`, `CUDA_`, `VLLM_`, `FLASHINFER_`, `TRITON_` and `HF_HUB_OFFLINE`,
+    of the prefixes `AUTONMI_`, `SLURM_`, `CUDA_`, `VLLM_`, `FLASHINFER_`, `TRITON_` and `HF_HUB_OFFLINE`,
     `TRANSFORMERS_OFFLINE`, `PATH`, `TMPDIR`.
   - **Not copied:** the key file (`api-key`, `--api-key-file`), any file whose name says it holds a secret
     (`secrets.json`, `tokens.txt`, `hf_token`, ...), anything that is not a plain file, a listed path outside the
@@ -795,8 +801,8 @@ not".
     evaluation. The median wait was 0.03 s or less in both. More workers shorten the queue but not a worker's
     first evaluation (inferred from the longest evaluation; when the waits fell is not recorded).
 - `launch/stellar_ai_model.env`: the model servers' settings for AUTONMI's `jobs/model.sh` (the weights path,
-  `RASCAL_MODEL_NAME` = `llm.model`, the tool parser, `RASCAL_VLLM_RESTARTS=3`), the serving flags
-  (`RASCAL_VLLM_ARGS`: TRITON attention, an FP8 KV cache, no prefix caching, 92% of GPU memory, a 16-bit Mamba
+  `AUTONMI_MODEL_NAME` = `llm.model`, the tool parser, `AUTONMI_VLLM_RESTARTS=3`), the serving flags
+  (`AUTONMI_VLLM_ARGS`: TRITON attention, an FP8 KV cache, no prefix caching, 92% of GPU memory, a 16-bit Mamba
   state, `--max-num-seqs 4096`, `--max-num-batched-tokens 32768`, asynchronous scheduling, CUDA graphs for batches
   up to 4,096), the variables for running without internet, and the caches on scratch. It holds no secret.
 - `launch/stellar_ai_autonmi.sbatch`: the launch script (its header lists every step and variable).
@@ -958,18 +964,19 @@ them: "The model service"; the script gives each launch servers of its own).
 # the campaign venv: this package, the AUTONMI framework and requirements-autonmi.txt, and torch's CUDA build
 # (the one launch/stellar_ai.sbatch names)
 export FUSION_MINIAPP_DIR=/path/to/fusion_miniapp FUSION_ENV=/path/to/campaign-venv
-export FUSION_SCRATCH=/scratch/gpfs/<group>/<you> RASCAL_REPO=/path/to/autonmi
+export FUSION_SCRATCH=/scratch/gpfs/<group>/<you> AUTONMI_REPO=/path/to/autonmi
 export SBATCH_ACCOUNT=<account> SBATCH_PARTITION=gpu
 # the vLLM 0.27.1 environment at $FUSION_SCRATCH/envs/vllm (or set FUSION_VLLM_ENV), and the model's weights
 # at $FUSION_SCRATCH/models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 (or set FUSION_MODEL_PATH)
-cp "$RASCAL_REPO/jobs/local.env.example" "$RASCAL_REPO/jobs/local.env"
+cp "$AUTONMI_REPO/jobs/local.env.example" "$AUTONMI_REPO/jobs/local.env"
 # in local.env: SLURM_ACCOUNT, SLURM_GPU_PARTITION=gpu, SLURM_GPU_GRES=gpu:8, and as its last line
 #   source "$FUSION_MINIAPP_DIR/launch/stellar_ai_model.env"
-# (that file sets RASCAL_VENV to $FUSION_ENV and RASCAL_MODEL to the weights, over the example's placeholders)
+# (that file sets AUTONMI_VENV to $FUSION_ENV and AUTONMI_MODEL to the weights, over the example's placeholders)
 ```
 
-Check out AUTONMI at `layer_autonmi.AUTONMI_COMMIT` (`e20861a`), not `main`. Installing over an environment that
-already has RHAPSODY keeps its release: check that `pip freeze` shows the pinned commit. `--runtime dragon` also
+Check out AUTONMI at `layer_autonmi.AUTONMI_COMMIT` (v0.1.0, `88f964a`): its `jobs/model.sh` reads the `AUTONMI_*`
+settings that `launch/stellar_ai_model.env` sets. Installing over an environment that already has RHAPSODY keeps
+it: check that `pip freeze` shows RHAPSODY 0.8.0. `--runtime dragon` also
 needs `dragonhpc` (0.15.0 was used) and RaDEX's Python client built from source (`50449a0` was used); see "What
 `--runtime dragon` needs" in "The agent layers".
 
